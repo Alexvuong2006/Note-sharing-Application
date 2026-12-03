@@ -164,6 +164,14 @@ func TestFileStorePurgeExpiredAndInbox(t *testing.T) {
 		t.Fatalf("ListInboxByRecipient expected only m_new, got %+v (%v)", items, err)
 	}
 
+	meta, err := store.GetInboxMessageMeta("m_new")
+	if err != nil || meta.ID != "m_new" || meta.Filename != "new.txt" {
+		t.Fatalf("GetInboxMessageMeta unexpected: %+v (%v)", meta, err)
+	}
+	if _, err := store.GetInboxMessageMeta("../bad"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for invalid message id, got %v", err)
+	}
+
 	purgedInbox, err := store.PurgeExpiredInbox(now)
 	if err != nil || purgedInbox != 1 {
 		t.Fatalf("PurgeExpiredInbox = (%d, %v), want (1, nil)", purgedInbox, err)
@@ -196,3 +204,4 @@ func TestFileStoreConcurrency(t *testing.T) {
 		t.Fatalf("expected 10 notes after concurrent writes, got %d (%v)", len(notes), err)
 	}
 }
+

@@ -171,6 +171,17 @@ func TestLoginRateLimiterWindowAndReset(t *testing.T) {
 	if ok, _ := limiter.Allow("user:bob"); !ok {
 		t.Fatal("expected allow after Reset")
 	}
+
+	// Periodic sweep evicts expired entries from other keys.
+	limiter.RecordFailure("ip:10.0.0.1")
+	now = now.Add(2 * time.Minute)
+	limiter.RecordFailure("ip:10.0.0.2")
+	limiter.mu.Lock()
+	_, staleStillPresent := limiter.attempts["ip:10.0.0.1"]
+	limiter.mu.Unlock()
+	if staleStillPresent {
+		t.Fatal("expected stale key ip:10.0.0.1 to be swept")
+	}
 }
 
 func TestAuthServiceRegisterAndLogin(t *testing.T) {
@@ -223,3 +234,4 @@ func TestAuthServiceRegisterAndLogin(t *testing.T) {
 		t.Fatalf("expected ErrRateLimited, got %v", err)
 	}
 }
+

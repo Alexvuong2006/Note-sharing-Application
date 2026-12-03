@@ -334,7 +334,7 @@ func TestNotesCRUDAndOwnerAuthorization(t *testing.T) {
 		t.Fatalf("expected 409 for duplicate note_id, got %d", resp.StatusCode)
 	}
 
-	// Alice lists her notes.
+	// Alice lists her notes and active_shares: 0 is explicitly serialized.
 	resp, listBody := env.doJSON(t, http.MethodGet, "/api/notes", aliceToken, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("list notes failed: %d", resp.StatusCode)
@@ -342,6 +342,10 @@ func TestNotesCRUDAndOwnerAuthorization(t *testing.T) {
 	notes := listBody["notes"].([]any)
 	if len(notes) != 1 {
 		t.Fatalf("expected 1 note for Alice, got %d", len(notes))
+	}
+	firstNote := notes[0].(map[string]any)
+	if v, present := firstNote["active_shares"]; !present || v.(float64) != 0 {
+		t.Fatalf("expected active_shares=0 to be explicitly present in JSON, got %+v", firstNote)
 	}
 
 	// Alice downloads her note and gets exact ciphertext & wrapped key.
@@ -395,14 +399,30 @@ func TestE2EEPublicKeyLookupAndInboxFlow(t *testing.T) {
 		t.Fatalf("expected 404 when user has no public key, got %d", resp.StatusCode)
 	}
 
-	// Alice sends E2EE encrypted package to Bob.
+	// Alice sends E2EE encrypted package to Bob with client-supplied message_id (for HKDF info / AAD).
 	ephPub := generateX25519PubB64(t)
 	encNoteKey := randomB64(t, 48)
 	keyNonce := randomB64(t, 12)
 	ciphertext := randomB64(t, 128)
 	nonce := randomB64(t, 12)
+	customMsgID := "e2ee_msg_aad_00001"
+
+	// Invalid note_id / mime_type rejected with 400.
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/inbox", aliceToken, map[string]any{
+		"message_id":           customMsgID,
+		"recipient_username":   "bob",
+		"note_id":              "../bad",
+		"filename":             "shared_secret.txt",
+		"ephemeral_public_key": ephPub,
+		"ciphertext":           ciphertext,
+		"nonce":                nonce,
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid note_id in inbox, got %d", resp.StatusCode)
+	}
 
 	resp, sent := env.doJSON(t, http.MethodPost, "/api/inbox", aliceToken, map[string]any{
+		"message_id":           customMsgID,
 		"recipient_username":   "bob",
 		"filename":             "shared_secret.txt",
 		"mime_type":            "text/plain",
@@ -417,6 +437,22 @@ func TestE2EEPublicKeyLookupAndInboxFlow(t *testing.T) {
 		t.Fatalf("POST /api/inbox failed: %d %+v", resp.StatusCode, sent)
 	}
 	msgID := sent["message_id"].(string)
+	if msgID != customMsgID {
+		t.Fatalf("expected message_id=%q, got %q", customMsgID, msgID)
+	}
+
+	// Duplicate client-supplied message_id returns 409 Conflict.
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/inbox", aliceToken, map[string]any{
+		"message_id":           customMsgID,
+		"recipient_username":   "bob",
+		"filename":             "dup.txt",
+		"ephemeral_public_key": ephPub,
+		"ciphertext":           ciphertext,
+		"nonce":                nonce,
+	})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate message_id, got %d", resp.StatusCode)
+	}
 
 	// Charlie cannot read or delete Bob's inbox message -> 403.
 	resp, _ = env.doJSON(t, http.MethodGet, "/api/inbox/"+msgID, charlieToken, nil)

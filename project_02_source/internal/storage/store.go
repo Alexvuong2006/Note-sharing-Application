@@ -47,7 +47,9 @@ type Store interface {
 	// E2EE Inbox
 	CreateInboxMessage(m InboxMessage, ciphertext []byte) error
 	GetInboxMessage(messageID string) (InboxMessage, []byte, error)
+	GetInboxMessageMeta(messageID string) (InboxMessage, error)
 	ListInboxByRecipient(recipientID string, now time.Time) ([]InboxMessage, error)
 	DeleteInboxMessage(messageID string) error
 	PurgeExpiredInbox(now time.Time) (int, error)
 }
+

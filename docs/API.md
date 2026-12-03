@@ -197,6 +197,7 @@ Tải lên một ghi chú đã mã hóa phía client bằng AES-256-GCM.
   "filename": "report.pdf",
   "mime_type": "application/pdf",
   "size_bytes": 12345,
+  "active_shares": 0,
   "created_at": "2026-12-03T15:05:00Z",
   "updated_at": "2026-12-03T15:05:00Z"
 }
@@ -295,8 +296,9 @@ Gửi ghi chú chia sẻ bằng mã hóa đầu-cuối (Diffie-Hellman ephemeral
 **Request:**
 ```json
 {
+  "message_id": "<tùy chọn: 16-64 ký tự [a-zA-Z0-9_-], nếu client sinh trước để gắn vào HKDF info / AES-GCM AAD>",
   "recipient_username": "bob",
-  "note_id": "<tùy chọn: ID ghi chú gốc>",
+  "note_id": "<tùy chọn: 16-64 ký tự [a-zA-Z0-9_-], ID ghi chú gốc>",
   "filename": "secret.txt",
   "mime_type": "text/plain",
   "ephemeral_public_key": "<base64/base64url 32-byte X25519 ephemeral pubkey>",
@@ -307,6 +309,10 @@ Gửi ghi chú chia sẻ bằng mã hóa đầu-cuối (Diffie-Hellman ephemeral
   "expires_at": "2026-12-10T15:00:00Z"
 }
 ```
+
+- `message_id` (tùy chọn): 16–64 ký tự `[a-zA-Z0-9_-]`. Nếu bỏ trống, server tự sinh ID ngẫu nhiên 128-bit hex.
+- `note_id` (tùy chọn): nếu cung cấp phải gồm 16–64 ký tự `[a-zA-Z0-9_-]`.
+- `mime_type` (tùy chọn): tối đa 128 ký tự (mặc định `application/octet-stream`).
 
 **Response `201 Created`:**
 ```json
@@ -322,7 +328,7 @@ Gửi ghi chú chia sẻ bằng mã hóa đầu-cuối (Diffie-Hellman ephemeral
 }
 ```
 
-**Lỗi:** `400 BAD_REQUEST`, `401 UNAUTHORIZED`, `404 RECIPIENT_NOT_FOUND`.
+**Lỗi:** `400 BAD_REQUEST`, `401 UNAUTHORIZED`, `404 RECIPIENT_NOT_FOUND`, `409 MESSAGE_EXISTS`.
 
 ---
 
@@ -393,7 +399,13 @@ Xóa gói tin E2EE (người nhận xóa sau khi nhận hoặc người gửi th
 
 ## 6. Chia sẻ qua URL tạm thời (Mạnh phụ trách – H1–H4)
 
-Bảng `shares` và các phương thức CRUD trong `internal/storage` đã được chuẩn bị sẵn để Mạnh gắn trực tiếp vào router qua interface `api.ShareRegistrar`.
+Bảng `shares` và các phương thức CRUD trong `internal/storage` đã được chuẩn bị sẵn để Mạnh gắn trực tiếp vào router qua interface `api.ShareRegistrar`:
+
+```go
+type ShareRegistrar interface {
+    RegisterRoutes(mux *http.ServeMux, store storage.Store, requireAuth, optionalAuth func(http.Handler) http.Handler)
+}
+```
 
 | Endpoint | Quyền | Mô tả |
 |---|---|---|
@@ -403,3 +415,4 @@ Bảng `shares` và các phương thức CRUD trong `internal/storage` đã đư
 | `GET /s/{share_id}` | Tùy `require_auth` | Xác thực metadata và trả về `ciphertext` + `nonce` (trả `410 Gone` nếu hết hạn/hết lượt/đã thu hồi) |
 
 > **Lưu ý bảo mật URL:** khóa giải mã (`note_key`) nằm trong URL fragment (`http://host:port/s/<share_id>#k=<base64url(note_key)>`) nên không bao giờ được gửi lên server.
+

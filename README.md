@@ -15,7 +15,7 @@ Xem bảng phân công chi tiết tại [PHAN_CONG_CONG_VIEC.md](PHAN_CONG_CONG_
 
 ## Yêu cầu môi trường
 
-- **Go** `>= 1.24` (khuyến nghị Go `1.27+`, không cần CGO vì dùng `modernc.org/sqlite` thuần Go).
+- **Go** `>= 1.24` (khuyến nghị Go `1.27+`, không cần CGO — tầng lưu trữ `FileStore` dùng hoàn toàn thư viện chuẩn Go).
 
 ## Cấu trúc thư mục
 
@@ -25,7 +25,7 @@ Note-sharing-Application/
 │   ├── cmd/server/           # Điểm vào chương trình server
 │   ├── cmd/client/           # Điểm vào chương trình client CLI
 │   ├── internal/auth/        # Hashing Argon2id + salt/pepper, JWT, rate limiter
-│   ├── internal/storage/     # SQLite + lưu trữ blob ciphertext
+│   ├── internal/storage/     # FileStore (db.json nguyên tử + blob ciphertext)
 │   ├── internal/api/         # HTTP router, middleware, handlers (Auth, Notes, E2EE)
 │   ├── internal/share/       # Module chia sẻ URL tạm thời (Mạnh)
 │   ├── internal/crypto/      # Mã hóa AES-256-GCM & key wrapping (Minh)

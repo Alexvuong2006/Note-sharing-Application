@@ -12,6 +12,7 @@ import (
 )
 
 type sendInboxRequest struct {
+	MessageID          string `json:"message_id"`
 	RecipientUsername  string `json:"recipient_username"`
 	NoteID             string `json:"note_id"`
 	Filename           string `json:"filename"`
@@ -126,6 +127,29 @@ func (s *Server) handleSendInbox(w http.ResponseWriter, r *http.Request) {
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
+	if len(mimeType) > 128 {
+		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "mime_type is too long")
+		return
+	}
+
+	noteID := strings.TrimSpace(req.NoteID)
+	if noteID != "" && !noteIDPattern.MatchString(noteID) {
+		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "note_id must be 16-64 characters matching [a-zA-Z0-9_-]")
+		return
+	}
+
+	msgID := strings.TrimSpace(req.MessageID)
+	if msgID == "" {
+		var err error
+		msgID, err = auth.GenerateRandomID()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate message_id")
+			return
+		}
+	} else if !noteIDPattern.MatchString(msgID) {
+		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "message_id must be 16-64 characters matching [a-zA-Z0-9_-]")
+		return
+	}
 
 	ephPubRaw, err := auth.DecodeBase64Flexible(strings.TrimSpace(req.EphemeralPublicKey))
 	if err != nil || len(ephPubRaw) != auth.X25519KeyBytes {
@@ -176,19 +200,13 @@ func (s *Server) handleSendInbox(w http.ResponseWriter, r *http.Request) {
 		expiresAt = &t
 	}
 
-	msgID, err := auth.GenerateRandomID()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate message_id")
-		return
-	}
-
 	msg := storage.InboxMessage{
 		ID:                 msgID,
 		SenderID:           senderID,
 		SenderUsername:     senderUsername,
 		RecipientID:        recipient.ID,
 		RecipientUsername:  recipient.Username,
-		NoteID:             strings.TrimSpace(req.NoteID),
+		NoteID:             noteID,
 		Filename:           filename,
 		MimeType:           mimeType,
 		EphemeralPublicKey: base64.RawURLEncoding.EncodeToString(ephPubRaw),
@@ -201,6 +219,10 @@ func (s *Server) handleSendInbox(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.CreateInboxMessage(msg, ciphertext); err != nil {
+		if errors.Is(err, storage.ErrAlreadyExists) {
+			writeError(w, http.StatusConflict, "MESSAGE_EXISTS", "an inbox message with this message_id already exists")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to store inbox message")
 		return
 	}
@@ -259,7 +281,7 @@ func (s *Server) handleGetInboxItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	msgID := r.PathValue("id")
-	msg, ciphertext, err := s.store.GetInboxMessage(msgID)
+	meta, err := s.store.GetInboxMessageMeta(msgID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "NOT_FOUND", "inbox message not found")
@@ -269,13 +291,23 @@ func (s *Server) handleGetInboxItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if msg.RecipientID != userID {
+	if meta.RecipientID != userID {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "only the intended recipient can read this message")
 		return
 	}
 
-	if msg.IsExpired(time.Now().UTC()) {
+	if meta.IsExpired(time.Now().UTC()) {
 		writeError(w, http.StatusGone, "GONE", "inbox message has expired")
+		return
+	}
+
+	msg, ciphertext, err := s.store.GetInboxMessage(msgID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "inbox message not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to read inbox message")
 		return
 	}
 
@@ -305,7 +337,7 @@ func (s *Server) handleDeleteInboxItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	msgID := r.PathValue("id")
-	msg, _, err := s.store.GetInboxMessage(msgID)
+	msg, err := s.store.GetInboxMessageMeta(msgID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "NOT_FOUND", "inbox message not found")
@@ -330,3 +362,4 @@ func (s *Server) handleDeleteInboxItem(w http.ResponseWriter, r *http.Request) {
 		"message_id": msgID,
 	})
 }
+

@@ -12,6 +12,7 @@ type LoginRateLimiter struct {
 	maxAttempts int
 	window      time.Duration
 	attempts    map[string][]time.Time
+	lastSweep   time.Time
 	now         func() time.Time
 }
 
@@ -71,6 +72,12 @@ func (l *LoginRateLimiter) RecordFailure(key string) {
 	defer l.mu.Unlock()
 
 	now := l.now()
+	if l.lastSweep.IsZero() || now.Sub(l.lastSweep) >= l.window {
+		for k := range l.attempts {
+			l.pruneLocked(k, now)
+		}
+		l.lastSweep = now
+	}
 	kept := l.pruneLocked(key, now)
 	l.attempts[key] = append(kept, now)
 }
@@ -104,3 +111,4 @@ func (l *LoginRateLimiter) pruneLocked(key string, now time.Time) []time.Time {
 	l.attempts[key] = kept
 	return kept
 }
+

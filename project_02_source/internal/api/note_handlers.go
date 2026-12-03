@@ -29,7 +29,7 @@ type noteMetaResponse struct {
 	Filename     string    `json:"filename"`
 	MimeType     string    `json:"mime_type"`
 	SizeBytes    int64     `json:"size_bytes"`
-	ActiveShares int       `json:"active_shares,omitempty"`
+	ActiveShares int       `json:"active_shares"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -190,7 +190,7 @@ func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	noteID := r.PathValue("id")
-	note, ciphertext, err := s.store.GetNote(noteID)
+	meta, err := s.store.GetNoteMeta(noteID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "NOT_FOUND", "note not found")
@@ -200,8 +200,18 @@ func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if note.OwnerID != userID {
+	if meta.OwnerID != userID {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "you do not have permission to access this note")
+		return
+	}
+
+	note, ciphertext, err := s.store.GetNote(noteID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "note not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to retrieve note")
 		return
 	}
 
@@ -252,3 +262,4 @@ func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request) {
 		"note_id": noteID,
 	})
 }
+

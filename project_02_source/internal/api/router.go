@@ -8,9 +8,9 @@ import (
 )
 
 // ShareRegistrar allows the internal/share module (Mạnh) to plug temporary-URL
-// routes directly into the HTTP router without modifying core auth/note routes.
+// routes directly into the HTTP router with access to the initialized Store.
 type ShareRegistrar interface {
-	RegisterRoutes(mux *http.ServeMux, requireAuth, optionalAuth func(http.Handler) http.Handler)
+	RegisterRoutes(mux *http.ServeMux, store storage.Store, requireAuth, optionalAuth func(http.Handler) http.Handler)
 }
 
 // Server holds HTTP route handlers and dependencies.
@@ -59,7 +59,7 @@ func NewServer(store storage.Store, authSvc *auth.Service, shareReg ShareRegistr
 
 	// Optional plug-in for temporary share URLs (internal/share)
 	if shareReg != nil {
-		shareReg.RegisterRoutes(mux, requireAuth, optionalAuth)
+		shareReg.RegisterRoutes(mux, store, requireAuth, optionalAuth)
 	}
 
 	s.handler = recoveryMiddleware(securityHeadersMiddleware(mux))
@@ -70,3 +70,4 @@ func NewServer(store storage.Store, authSvc *auth.Service, shareReg ShareRegistr
 func (s *Server) Handler() http.Handler {
 	return s.handler
 }
+

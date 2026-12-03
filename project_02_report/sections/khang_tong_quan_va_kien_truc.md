@@ -250,3 +250,5 @@ Toàn bộ hệ thống sử dụng tối thiểu thư viện bên thứ ba (ch�
 3. **Tách biệt mô-đun kiểm thử `project_02_test` với quy tắc `internal/` của Go:**
    - *Thách thức:* Theo quy định nộp bài, mã nguồn nằm ở `project_02_source` và bộ kiểm thử nằm ở `project_02_test`, nhưng Go không cho phép mô-đun ngoài import trực tiếp các gói nằm trong `internal/`.
    - *Giải pháp:* Bố trí gói vỏ mỏng `pkg/serverapp` ngay trong `project_02_source` chỉ xuất hàm khởi tạo `App`, `Handler()` và hàm chèn đồng hồ cho kiểm thử hết hạn. Nhờ vậy vừa giữ trọn đóng gói bảo mật của `internal/`, vừa giúp toàn bộ test tích hợp trong `project_02_test` chạy trực tiếp qua `httptest.NewServer`.
+4. **Ghi chú định hướng cải tiến (đóng góp cho mục Cải tiến tương lai):**
+   - Tách bộ đếm `LoginRateLimiter` sang kho lưu trữ phân tán (như Redis) nếu mở rộng chạy nhiều thực thể máy chủ song song; hiện tại máy chủ đã dọn các khóa hết hạn định kỳ theo cửa sổ trượt để tránh tăng bộ nhớ khi chạy đơn tiến trình.

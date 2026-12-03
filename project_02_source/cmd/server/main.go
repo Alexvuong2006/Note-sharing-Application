@@ -29,6 +29,9 @@ func main() {
 	if jwtSecret == "" {
 		log.Fatal("missing required environment variable JWT_SECRET (>= 32 chars)")
 	}
+	if (tlsCert != "") != (tlsKey != "") {
+		log.Fatal("both TLS_CERT_FILE and TLS_KEY_FILE must be set together to enable TLS")
+	}
 
 	jwtTTL, err := time.ParseDuration(jwtTTLStr)
 	if err != nil || jwtTTL <= 0 {
@@ -91,3 +94,4 @@ func envOrDefault(key, fallback string) string {
 	}
 	return fallback
 }
+

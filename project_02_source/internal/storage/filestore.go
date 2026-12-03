@@ -611,6 +611,21 @@ func (fs *FileStore) CreateInboxMessage(m InboxMessage, ciphertext []byte) error
 	return nil
 }
 
+func (fs *FileStore) GetInboxMessageMeta(messageID string) (InboxMessage, error) {
+	if err := validateID(messageID); err != nil {
+		return InboxMessage{}, ErrNotFound
+	}
+
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+
+	m, ok := fs.inbox[messageID]
+	if !ok {
+		return InboxMessage{}, ErrNotFound
+	}
+	return m, nil
+}
+
 func (fs *FileStore) GetInboxMessage(messageID string) (InboxMessage, []byte, error) {
 	if err := validateID(messageID); err != nil {
 		return InboxMessage{}, nil, ErrNotFound
@@ -698,3 +713,4 @@ func (fs *FileStore) PurgeExpiredInbox(now time.Time) (int, error) {
 	}
 	return len(removed), nil
 }
+
