@@ -181,7 +181,8 @@ Note-sharing-Application/
 |---|---|---|---|
 | K1–K7, K9–K10 | Vương Hữu Khang | ✅ Hoàn thành | Đã tạo PR trên nhánh `feature/server-auth-storage` (chờ review) |
 | K8, K11 | Vương Hữu Khang | 🟨 Đang làm | Đã có `scripts/package.ps1` và điểm ghép `ShareRegistrar`; chờ merge phần của Minh & Mạnh để tích hợp và đóng gói `.zip` cuối cùng |
-| M1–M8 | Lâm Duy Minh | ⬜ Chưa bắt đầu | |
+| M1–M7 | Lâm Duy Minh | ✅ Hoàn thành | Đã triển khai `docs/AES_MODES.md`, `internal/crypto`, `internal/e2ee`, `internal/client`, `pkg/clientapp`, `cmd/client`, bộ test M6 và phần báo cáo M7 trên nhánh `feature/crypto-e2ee-client` |
+| M8 | Lâm Duy Minh | ⬜ Chưa bắt đầu | Chờ phần báo cáo của Mạnh (H8) để tổng hợp PDF cuối cùng |
 | H1–H8 | Tạ Quang Mạnh | ⬜ Chưa bắt đầu | |
 
 Trạng thái: ⬜ Chưa bắt đầu · 🟨 Đang làm · ✅ Hoàn thành · 🟥 Bị chặn
