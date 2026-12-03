@@ -179,7 +179,8 @@ Note-sharing-Application/
 
 | Mã | Người phụ trách | Trạng thái | Ghi chú |
 |---|---|---|---|
-| K1–K11 | Vương Hữu Khang | ⬜ Chưa bắt đầu | |
+| K1–K7, K9–K10 | Vương Hữu Khang | ✅ Hoàn thành | Đã tạo PR trên nhánh `feature/server-auth-storage` (chờ review) |
+| K8, K11 | Vương Hữu Khang | 🟨 Đang làm | Đã có `scripts/package.ps1` và điểm ghép `ShareRegistrar`; chờ merge phần của Minh & Mạnh để tích hợp và đóng gói `.zip` cuối cùng |
 | M1–M8 | Lâm Duy Minh | ⬜ Chưa bắt đầu | |
 | H1–H8 | Tạ Quang Mạnh | ⬜ Chưa bắt đầu | |
 

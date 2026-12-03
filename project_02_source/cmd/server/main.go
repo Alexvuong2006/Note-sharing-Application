@@ -1,0 +1,93 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"noteshare/pkg/serverapp"
+)
+
+func main() {
+	addr := envOrDefault("SERVER_ADDR", "127.0.0.1:8080")
+	dataDir := envOrDefault("DATA_DIR", "./data")
+	pepper := strings.TrimSpace(os.Getenv("AUTH_PEPPER"))
+	jwtSecret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
+	jwtTTLStr := envOrDefault("JWT_TTL", "1h")
+	tlsCert := strings.TrimSpace(os.Getenv("TLS_CERT_FILE"))
+	tlsKey := strings.TrimSpace(os.Getenv("TLS_KEY_FILE"))
+
+	if pepper == "" {
+		log.Fatal("missing required environment variable AUTH_PEPPER (>= 16 chars)")
+	}
+	if jwtSecret == "" {
+		log.Fatal("missing required environment variable JWT_SECRET (>= 32 chars)")
+	}
+
+	jwtTTL, err := time.ParseDuration(jwtTTLStr)
+	if err != nil || jwtTTL <= 0 {
+		log.Fatalf("invalid JWT_TTL %q: must be a positive Go duration (e.g. 1h, 30m)", jwtTTLStr)
+	}
+
+	app, err := serverapp.New(serverapp.Config{
+		DataDir:    dataDir,
+		AuthPepper: pepper,
+		JWTSecret:  jwtSecret,
+		JWTTTL:     jwtTTL,
+	})
+	if err != nil {
+		log.Fatalf("failed to initialize server: %v", err)
+	}
+	defer func() {
+		if err := app.Close(); err != nil {
+			log.Printf("error closing storage: %v", err)
+		}
+	}()
+
+	httpServer := &http.Server{
+		Addr:              addr,
+		Handler:           app.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		var serveErr error
+		if tlsCert != "" && tlsKey != "" {
+			log.Printf("Note-Sharing server listening with TLS on https://%s (data=%s)", addr, dataDir)
+			serveErr = httpServer.ListenAndServeTLS(tlsCert, tlsKey)
+		} else {
+			log.Printf("Note-Sharing server listening on http://%s (data=%s)", addr, dataDir)
+			serveErr = httpServer.ListenAndServe()
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			log.Fatalf("server error: %v", serveErr)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("shutting down server gracefully...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Printf("graceful shutdown error: %v", err)
+	}
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}

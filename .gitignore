@@ -1,0 +1,31 @@
+# Binaries & build artifacts
+bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+
+# Local secrets & environment
+.env
+.env.local
+*.pem
+*.key
+
+# Local runtime data & databases
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Submission archives
+*.zip
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
