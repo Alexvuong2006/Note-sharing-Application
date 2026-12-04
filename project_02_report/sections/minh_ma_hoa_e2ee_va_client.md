@@ -24,9 +24,9 @@ Hệ thống áp dụng phân cấp khóa hai tầng phía máy khách (`interna
 flowchart TD
     PW["Mật khẩu người dùng + kdf_salt (16B)"] -->|"Argon2id (64 MiB, t=2, p=4)"| MK["master_key (256-bit)"]
     RAND["CSPRNG (crypto/rand)"] -->|"Mỗi ghi chú 1 khóa riêng"| NK["note_key (256-bit)"]
-    MK -->|"AES-256-GCM + nonce 96-bit\nAAD = noteshare:keywrap:v1:<note_id>"| WK["wrapped_key (gửi lên Server)"]
-    NK -->|"AES-256-GCM + nonce 96-bit\nAAD = noteshare:note:v1:<note_id>"| CT["ciphertext + 128-bit tag (gửi lên Server)"]
-    MK -->|"AES-256-GCM\nAAD = noteshare:x25519-privkey:v1:<user>"| EPK["encrypted_private_key (lưu cục bộ & sao lưu)"]
+    MK -->|"AES-256-GCM + nonce 96-bit\nAAD = noteshare:keywrap:v1:{note_id}"| WK["wrapped_key (gửi lên Server)"]
+    NK -->|"AES-256-GCM + nonce 96-bit\nAAD = noteshare:note:v1:{note_id}"| CT["ciphertext + 128-bit tag (gửi lên Server)"]
+    MK -->|"AES-256-GCM\nAAD = noteshare:x25519-privkey:v1:{user}"| EPK["encrypted_private_key (lưu cục bộ & sao lưu)"]
 ```
 
 - **Sinh khóa & Nonce:** Mỗi ghi chú sinh `note_key` 256-bit độc lập và `nonce` 96-bit (12 byte) ngẫu nhiên từ `crypto/rand`. Do mỗi `note_key` chỉ mã hóa đúng một ghi chú, nguy cơ tái sử dụng cặp `(key, nonce)` bị triệt tiêu theo thiết kế.
@@ -80,3 +80,6 @@ Phân hệ `internal/e2ee` triển khai chia sẻ trực tiếp giữa hai ngư�
 3. **Tính tương thích khi kiểm thử tích hợp hai module độc lập (`project_02_source` và `project_02_test`):**
    - *Thách thức:* Quy tắc gói `internal/` của Go không cho phép module kiểm thử ngoài import trực tiếp `internal/crypto`, `internal/e2ee`, `internal/client`.
    - *Giải pháp:* Tạo facade mỏng `pkg/clientapp` tái xuất các hàm mật mã và `Client`, giúp `project_02_test/crypto_e2ee_client_test.go` kiểm thử trọn vẹn từ thuật toán đơn lẻ đến luồng Client–Server thực tế và xác minh trực tiếp rằng tệp trên đĩa của máy chủ không hề chứa dữ liệu gốc.
+4. **Ghi chú đo đạc & định hướng cải tiến (đóng góp cho M8 & Cải tiến tương lai):**
+   - *Đo đạc hiệu năng & overhead:* Khi tổng hợp báo cáo PDF (M8), bổ sung số liệu benchmark cho AES-256-GCM (tệp 1 MiB / 10 MiB; chi phí phụ trợ cố định chỉ +28 byte gồm 12 byte nonce + 16 byte thẻ xác thực GHASH) và thời gian dẫn xuất Argon2id (`64 MiB, t=2, p=4`).
+   - *Ẩn mật khẩu nhập tương tác trên TTY:* Hiện CLI dùng `bufio.Reader` từ thư viện chuẩn để không kéo thêm phụ thuộc ngoài; hướng cải tiến có thể tích hợp `golang.org/x/term` để tắt echo ký tự khi nhập mật khẩu trên terminal.

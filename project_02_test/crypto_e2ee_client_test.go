@@ -172,6 +172,28 @@ func TestEndToEndClientServerEncryptedNoteAndE2EEFlow(t *testing.T) {
 		t.Fatal("downloaded decrypted file does not match original")
 	}
 
+	// 3b. UnwrapNoteKey returns the 32-byte note_key (for H5 share URL #k=...) and rejects wrong password.
+	if _, err := alice.UnwrapNoteKey(meta.NoteID, "WrongPassword!"); err == nil {
+		t.Fatal("expected error from UnwrapNoteKey with wrong password")
+	}
+	unwrappedKey, err := alice.UnwrapNoteKey(meta.NoteID, "AliceStrongPass2026!")
+	if err != nil {
+		t.Fatalf("alice.UnwrapNoteKey: %v", err)
+	}
+	if len(unwrappedKey) != clientapp.KeySize {
+		t.Fatalf("expected %d-byte unwrapped note_key, got %d", clientapp.KeySize, len(unwrappedKey))
+	}
+	clientapp.ZeroBytes(unwrappedKey)
+
+	// 3c. Re-login syncs updated encrypted_private_key from server if local file is stale.
+	bobKeyPath := filepath.Join(bobDir, "keys", "bob.key.enc")
+	if err := os.WriteFile(bobKeyPath, []byte("stale-local-key-bytes"), 0o600); err != nil {
+		t.Fatalf("corrupt local bob key: %v", err)
+	}
+	if _, err := bob.Login("bob", "BobStrongPass2026!"); err != nil {
+		t.Fatalf("bob re-login: %v", err)
+	}
+
 	// 4. Alice shares the note with Bob via E2EE (X25519 ephemeral + HKDF-SHA256).
 	sentMeta, err := alice.SendNoteE2EE(meta.NoteID, "bob", "AliceStrongPass2026!", time.Hour)
 	if err != nil {

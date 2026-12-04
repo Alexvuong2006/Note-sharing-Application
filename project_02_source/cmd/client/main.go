@@ -109,7 +109,7 @@ func runRegister(defaultServer, defaultConfigDir string, args []string) error {
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
 	username := fs.String("u", "", "username (3-32 chars)")
 	password := fs.String("p", "", "password (8-128 chars)")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
 		return err
 	}
 	if *username == "" && fs.NArg() > 0 {
@@ -139,7 +139,7 @@ func runLogin(defaultServer, defaultConfigDir string, args []string) error {
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
 	username := fs.String("u", "", "username")
 	password := fs.String("p", "", "password")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
 		return err
 	}
 	if *username == "" && fs.NArg() > 0 {
@@ -167,7 +167,7 @@ func runUpload(defaultServer, defaultConfigDir string, args []string) error {
 	serverURL := fs.String("server", defaultServer, "server base URL")
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
 	password := fs.String("p", "", "account password (to derive master_key)")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
@@ -193,7 +193,7 @@ func runDownload(defaultServer, defaultConfigDir string, args []string) error {
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
 	password := fs.String("p", "", "account password (to derive master_key)")
 	outPath := fs.String("o", "", "output file path (default: original filename)")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
@@ -265,7 +265,7 @@ func runReceive(defaultServer, defaultConfigDir string, args []string) error {
 	password := fs.String("p", "", "account password (to unlock X25519 private key)")
 	outPath := fs.String("o", "", "output file path (default: original filename)")
 	keep := fs.Bool("keep", false, "keep message on server after decrypting")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderArgs(args, map[string]bool{"keep": true})); err != nil {
 		return err
 	}
 
@@ -306,7 +306,7 @@ func runList(defaultServer, defaultConfigDir string, args []string) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	serverURL := fs.String("server", defaultServer, "server base URL")
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
 		return err
 	}
 	c := client.New(*serverURL, *configDir)
@@ -329,7 +329,7 @@ func runDelete(defaultServer, defaultConfigDir string, args []string) error {
 	fs := flag.NewFlagSet("delete", flag.ContinueOnError)
 	serverURL := fs.String("server", defaultServer, "server base URL")
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {

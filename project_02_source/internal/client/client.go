@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -274,11 +275,14 @@ func (c *Client) Login(username, password string) (Session, error) {
 		return Session{}, err
 	}
 
-	// Sync encrypted private key locally if not already present.
+	// Sync encrypted private key locally when missing or updated on the server.
 	keyPath := PrivateKeyPath(c.ConfigDir, sess.Username)
-	if _, statErr := os.Stat(keyPath); errors.Is(statErr, os.ErrNotExist) && sess.EncryptedPrivateKey != "" {
+	if sess.EncryptedPrivateKey != "" {
 		if sealed, decErr := decodeBase64Flexible(sess.EncryptedPrivateKey); decErr == nil {
-			_ = e2ee.SaveEncryptedPrivateKey(keyPath, sealed)
+			existing, readErr := os.ReadFile(keyPath)
+			if readErr != nil || !bytes.Equal(existing, sealed) {
+				_ = e2ee.SaveEncryptedPrivateKey(keyPath, sealed)
+			}
 		}
 	}
 
@@ -410,6 +414,56 @@ func (c *Client) DownloadNoteBytes(noteID, password string) (string, string, []b
 	return resp.Filename, resp.MimeType, plaintext, nil
 }
 
+// sanitizeOutputFilename strips directory components across both Unix and Windows
+// separators and falls back to fallbackID when the resulting name is empty or unsafe.
+func sanitizeOutputFilename(filename, fallbackID string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(filename), "\\", "/")
+	base := strings.TrimSpace(path.Base(normalized))
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return fallbackID
+	}
+	return base
+}
+
+// UnwrapNoteKey fetches a note owned by the current user and unwraps its 256-bit note_key
+// using master_key derived from password (useful for temporary URL sharing #k=...).
+// The caller MUST call ZeroBytes on the returned slice immediately after use.
+func (c *Client) UnwrapNoteKey(noteID, password string) ([]byte, error) {
+	sess, err := LoadSession(c.ConfigDir)
+	if err != nil {
+		return nil, err
+	}
+
+	masterKey, err := c.deriveSessionMasterKey(sess, password)
+	if err != nil {
+		return nil, err
+	}
+	defer appcrypto.ZeroBytes(masterKey)
+
+	var resp struct {
+		WrappedKey      string `json:"wrapped_key"`
+		WrappedKeyNonce string `json:"wrapped_key_nonce"`
+	}
+	if err := c.DoJSON(http.MethodGet, "/api/notes/"+url.PathEscape(noteID), sess.Token, nil, &resp); err != nil {
+		return nil, err
+	}
+
+	wrappedKey, err := decodeBase64Flexible(resp.WrappedKey)
+	if err != nil {
+		return nil, fmt.Errorf("client: decode wrapped_key: %w", err)
+	}
+	wrappedKeyNonce, err := decodeBase64Flexible(resp.WrappedKeyNonce)
+	if err != nil {
+		return nil, fmt.Errorf("client: decode wrapped_key_nonce: %w", err)
+	}
+
+	noteKey, err := appcrypto.UnwrapKey(masterKey, wrappedKeyNonce, wrappedKey, appcrypto.KeyWrapAAD(noteID))
+	if err != nil {
+		return nil, fmt.Errorf("client: unwrap note_key (wrong password or corrupted key): %w", err)
+	}
+	return noteKey, nil
+}
+
 // DownloadNote downloads and decrypts noteID, writing the recovered file to outPath
 // (or to the note's original filename in the current working directory if outPath is empty).
 func (c *Client) DownloadNote(noteID, password, outPath string) (string, error) {
@@ -420,7 +474,7 @@ func (c *Client) DownloadNote(noteID, password, outPath string) (string, error) 
 	defer appcrypto.ZeroBytes(plaintext)
 
 	if strings.TrimSpace(outPath) == "" {
-		outPath = filepath.Base(filename)
+		outPath = sanitizeOutputFilename(filename, noteID)
 	}
 	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -677,7 +731,7 @@ func (c *Client) ReceiveInbox(messageID, password, outPath string, deleteAfter b
 	defer appcrypto.ZeroBytes(plaintext)
 
 	if strings.TrimSpace(outPath) == "" {
-		outPath = filepath.Base(filename)
+		outPath = sanitizeOutputFilename(filename, messageID)
 	}
 	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
