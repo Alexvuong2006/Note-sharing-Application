@@ -1,11 +1,13 @@
 package serverapp
 
 import (
+	"context"
 	"net/http"
 	"time"
 
 	"noteshare/internal/api"
 	"noteshare/internal/auth"
+	"noteshare/internal/share"
 	"noteshare/internal/storage"
 )
 
@@ -28,18 +30,23 @@ type Config struct {
 	JWTSecret        string
 	JWTTTL           time.Duration
 	Argon2           *Argon2Config      // nil uses OWASP default (64 MiB, t=2, p=4)
-	LoginMaxAttempts int                // <= 0 defaults to 5
-	LoginRateWindow  time.Duration      // <= 0 defaults to 1 minute
-	ShareRegistrar   api.ShareRegistrar // optional plug-in for internal/share
+	LoginMaxAttempts     int                // <= 0 defaults to 5
+	LoginRateWindow      time.Duration      // <= 0 defaults to 1 minute
+	ShareRegistrar       api.ShareRegistrar // optional override; nil uses default internal/share service
+	ShareHMACSecret      string             // optional; derived from JWTSecret when empty
+	ShareCleanupInterval time.Duration      // > 0 starts background cleanup goroutine
 }
 
 // App bundles initialized storage, authentication service, and HTTP handler.
 type App struct {
-	store   storage.Store
-	authSvc *auth.Service
-	tokens  *auth.TokenManager
-	limiter *auth.LoginRateLimiter
-	server  *api.Server
+	store         storage.Store
+	authSvc       *auth.Service
+	tokens        *auth.TokenManager
+	limiter       *auth.LoginRateLimiter
+	shareSvc      *share.Service
+	server        *api.Server
+	cleanupCancel context.CancelFunc
+	cleanupDone   <-chan struct{}
 }
 
 // New initializes all core server components from cfg.
@@ -78,14 +85,41 @@ func New(cfg Config) (*App, error) {
 
 	limiter := auth.NewLoginRateLimiter(cfg.LoginMaxAttempts, cfg.LoginRateWindow)
 	authSvc := auth.NewService(store, hasher, tokens, limiter)
-	srv := api.NewServer(store, authSvc, cfg.ShareRegistrar)
+
+	var shareSvc *share.Service
+	shareReg := cfg.ShareRegistrar
+	if shareReg == nil {
+		secret := []byte(cfg.ShareHMACSecret)
+		if len(secret) == 0 {
+			secret = share.DeriveSecret(cfg.JWTSecret)
+		}
+		shareSvc, err = share.NewService(secret)
+		if err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+		shareReg = shareSvc
+	}
+
+	srv := api.NewServer(store, authSvc, shareReg)
+
+	var cleanupCancel context.CancelFunc
+	var cleanupDone <-chan struct{}
+	if shareSvc != nil && cfg.ShareCleanupInterval > 0 {
+		var ctx context.Context
+		ctx, cleanupCancel = context.WithCancel(context.Background())
+		cleanupDone = shareSvc.StartCleanup(ctx, store, cfg.ShareCleanupInterval)
+	}
 
 	return &App{
-		store:   store,
-		authSvc: authSvc,
-		tokens:  tokens,
-		limiter: limiter,
-		server:  srv,
+		store:         store,
+		authSvc:       authSvc,
+		tokens:        tokens,
+		limiter:       limiter,
+		shareSvc:      shareSvc,
+		server:        srv,
+		cleanupCancel: cleanupCancel,
+		cleanupDone:   cleanupDone,
 	}, nil
 }
 
@@ -104,8 +138,26 @@ func (a *App) SetRateLimiterClock(fn func() time.Time) {
 	a.limiter.SetClock(fn)
 }
 
-// Close releases storage resources.
+// SetShareClock overrides the temporary share URL expiration clock (for deterministic tests).
+func (a *App) SetShareClock(fn func() time.Time) {
+	if a.shareSvc != nil {
+		a.shareSvc.SetClock(fn)
+	}
+}
+
+// Store returns the underlying storage.Store (for test assertions on cleanup/purge).
+func (a *App) Store() storage.Store {
+	return a.store
+}
+
+// Close stops background cleanup and releases storage resources.
 func (a *App) Close() error {
+	if a.cleanupCancel != nil {
+		a.cleanupCancel()
+		if a.cleanupDone != nil {
+			<-a.cleanupDone
+		}
+	}
 	if a.store != nil {
 		return a.store.Close()
 	}

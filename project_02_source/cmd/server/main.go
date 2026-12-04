@@ -39,10 +39,12 @@ func main() {
 	}
 
 	app, err := serverapp.New(serverapp.Config{
-		DataDir:    dataDir,
-		AuthPepper: pepper,
-		JWTSecret:  jwtSecret,
-		JWTTTL:     jwtTTL,
+		DataDir:              dataDir,
+		AuthPepper:           pepper,
+		JWTSecret:            jwtSecret,
+		JWTTTL:               jwtTTL,
+		ShareHMACSecret:      strings.TrimSpace(os.Getenv("SHARE_HMAC_SECRET")),
+		ShareCleanupInterval: time.Minute,
 	})
 	if err != nil {
 		log.Fatalf("failed to initialize server: %v", err)
