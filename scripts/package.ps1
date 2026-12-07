@@ -1,7 +1,9 @@
 ﻿# Script đóng gói bài nộp theo cấu trúc Lab02.pdf (K11)
 # Lưu ý: Kiểm tra lại thứ tự MSSV theo danh sách lớp trước khi nộp chính thức.
 param(
-    [string]$ArchiveName = "24120070-24120089-24120091.zip"
+    [string]$ArchiveName = "24120070-24120089-24120091.zip",
+    [switch]$IncludeDrafts,
+    [switch]$AllowMissingPDF
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +17,11 @@ foreach ($dir in $RequiredDirs) {
     }
 }
 
+$PdfFiles = Get-ChildItem -Path (Join-Path $RepoRoot "project_02_report") -Filter "*.pdf" -File -ErrorAction SilentlyContinue
+if (-not $PdfFiles -and -not $AllowMissingPDF) {
+    throw "Chua tim thay file bao cao *.pdf trong project_02_report\. Hay hoan thanh M8 truoc khi dong goi nop bai (hoac truyen -AllowMissingPDF de dong goi thu)."
+}
+
 if (Test-Path $OutPath) {
     Remove-Item -Force $OutPath
 }
@@ -26,8 +33,17 @@ try {
     foreach ($dir in $RequiredDirs) {
         Copy-Item -Recurse -Force (Join-Path $RepoRoot $dir) (Join-Path $StagingDir $dir)
     }
-    # Loại bỏ dữ liệu tạm nếu có
-    Get-ChildItem -Path $StagingDir -Recurse -Include "*.db","*.db-wal","*.db-shm","*.exe","*.out" | Remove-Item -Force -ErrorAction SilentlyContinue
+
+    # Theo quy dinh Lab02.pdf, project_02_report chi chua (cac) bao cao *.pdf
+    if (-not $IncludeDrafts) {
+        $DraftSections = Join-Path $StagingDir "project_02_report\sections"
+        if (Test-Path $DraftSections) {
+            Remove-Item -Recurse -Force $DraftSections
+        }
+    }
+
+    # Loai bo du lieu tam / binary bien dich san neu co
+    Get-ChildItem -Path $StagingDir -Recurse -Include "*.db","*.db-wal","*.db-shm","*.exe","*.out","*.test" | Remove-Item -Force -ErrorAction SilentlyContinue
 
     Compress-Archive -Path (Join-Path $StagingDir "*") -DestinationPath $OutPath -CompressionLevel Optimal
     Write-Host "Da dong goi thanh cong: $OutPath" -ForegroundColor Green

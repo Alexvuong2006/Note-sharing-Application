@@ -179,10 +179,10 @@ Note-sharing-Application/
 
 | Mã | Người phụ trách | Trạng thái | Ghi chú |
 |---|---|---|---|
-| K1–K7, K9–K10 | Vương Hữu Khang | ✅ Hoàn thành | Đã tạo PR trên nhánh `feature/server-auth-storage` (chờ review) |
-| K8, K11 | Vương Hữu Khang | 🟨 Đang làm | Đã có `scripts/package.ps1` và điểm ghép `ShareRegistrar`; chờ merge phần của Minh & Mạnh để tích hợp và đóng gói `.zip` cuối cùng |
-| M1–M7 | Lâm Duy Minh | ✅ Hoàn thành | Đã triển khai `docs/AES_MODES.md`, `internal/crypto`, `internal/e2ee`, `internal/client`, `pkg/clientapp`, `cmd/client`, bộ test M6 và phần báo cáo M7 trên nhánh `feature/crypto-e2ee-client` |
-| M8 | Lâm Duy Minh | ⬜ Chưa bắt đầu | Chờ phần báo cáo của Mạnh (H8) để tổng hợp PDF cuối cùng |
-| H1–H8 | Tạ Quang Mạnh | ✅ Hoàn thành | Đã hoàn thành `docs/SHARE_URL.md`, `internal/share`, tích hợp `serverapp`/`cmd/server`, lệnh CLI `share`/`open`/`revoke`/`list` trong `internal/client` & `cmd/client`, bộ test `share_test.go` & `share_access_control_test.go`, và phần báo cáo H8 |
+| K1–K10 | Vương Hữu Khang | ✅ Hoàn thành | Đã merge PR #1 (Server, Storage, Auth/JWT, Notes/E2EE API, K9, K10); đã review & merge PR #2 (Minh), PR #4 (Mạnh); hoàn tất tích hợp end-to-end (K8), benchmark thực tế và đồng bộ tài liệu |
+| K11 | Vương Hữu Khang | 🟨 Đang làm | Đã chuẩn bị sẵn `scripts/package.ps1` đúng chuẩn `Lab02.pdf`; chờ báo cáo PDF (M8) để đóng gói `.zip` và kiểm thử bản giải nén sạch |
+| M1–M7 | Lâm Duy Minh | ✅ Hoàn thành | Đã merge PR #2 vào `main` (`docs/AES_MODES.md`, `internal/crypto`, `internal/e2ee`, `internal/client`, `pkg/clientapp`, `cmd/client`, test M6 và bản thảo báo cáo M7) |
+| M8 | Lâm Duy Minh | 🟨 Đang làm | Đã có đủ 3 phần bản thảo + bảng benchmark/tích hợp trong `project_02_report/sections/`; tổng hợp và xuất báo cáo PDF cuối cùng |
+| H1–H8 | Tạ Quang Mạnh | ✅ Hoàn thành | Đã merge PR #4 vào `main` (`docs/SHARE_URL.md`, `internal/share`, tích hợp `serverapp`/`cmd/server`, lệnh CLI `share`/`open`/`revoke`/`list`, test H6–H7 và bản thảo báo cáo H8) |
 
 Trạng thái: ⬜ Chưa bắt đầu · 🟨 Đang làm · ✅ Hoàn thành · 🟥 Bị chặn
