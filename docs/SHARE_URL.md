@@ -86,6 +86,7 @@ Tạo liên kết chia sẻ tạm thời cho ghi chú `{id}` (chỉ chủ sở h
   "view_count": 0,
   "require_auth": false,
   "revoked": false,
+  "active": true,
   "created_at": "2026-12-04T13:50:00Z"
 }
 ```
@@ -105,6 +106,7 @@ Liệt kê tất cả liên kết chia sẻ của ghi chú `{id}` (chỉ chủ s
     {
       "share_id": "...",
       "note_id": "...",
+      "share_path": "/s/...",
       "expires_at": "2026-12-04T14:00:00Z",
       "max_views": 3,
       "view_count": 1,

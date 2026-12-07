@@ -21,15 +21,15 @@
 ### 1.3 Kiểm soát truy cập & tự động dọn dẹp
 ```mermaid
 flowchart TD
-    REQ["GET /s/{share_id}"] --> SIG{"1. Kiểm tra chữ ký HMAC<br/>của share_id"}
-    SIG -- "Sai / giả mạo" --> E403["403 Forbidden<br/>INVALID_SHARE_TOKEN"]
-    SIG -- "Hợp lệ" --> DB{"2. Tra cứu trong Store<br/>& kiểm tra token_hmac"}
-    DB -- "Không tồn tại" --> E404["404 Not Found<br/>SHARE_NOT_FOUND"]
-    DB -- "Tồn tại" --> AUTH{"3. require_auth == true<br/>và thiếu JWT?"}
-    AUTH -- "Có" --> E401["401 Unauthorized<br/>(không trừ lượt xem)"]
-    AUTH -- "Không" --> STATE{"4. Còn hiệu lực?<br/>(!revoked, now < expires_at,<br/>view_count < max_views)"}
+    REQ["GET /s/{share_id}"] --> SIG{"1. Kiểm tra chữ ký HMAC\ncủa share_id"}
+    SIG -- "Sai / giả mạo" --> E403["403 Forbidden\nINVALID_SHARE_TOKEN"]
+    SIG -- "Hợp lệ" --> DB{"2. Tra cứu trong Store\nvà kiểm tra token_hmac"}
+    DB -- "Không tồn tại" --> E404["404 Not Found\nSHARE_NOT_FOUND"]
+    DB -- "Tồn tại" --> AUTH{"3. require_auth = true\nvà thiếu JWT?"}
+    AUTH -- "Có" --> E401["401 Unauthorized\n(không trừ lượt xem)"]
+    AUTH -- "Không" --> STATE{"4. Còn hiệu lực?\nchưa thu hồi, chưa hết hạn,\nchưa đạt max_views"}
     STATE -- "Hết hạn / thu hồi / hết lượt" --> E410["410 Gone"]
-    STATE -- "Hợp lệ" --> INC["5. Tăng view_count nguyên tử<br/>& trả ciphertext + nonce"]
+    STATE -- "Hợp lệ" --> INC["5. Tăng view_count nguyên tử\nvà trả ciphertext + nonce"]
 ```
 
 - **Thu hồi chủ động:** Chủ sở hữu có thể thu hồi ngay lập tức qua `DELETE /api/shares/{share_id}` (hoặc lệnh CLI `client revoke <share_id>`).
@@ -63,7 +63,9 @@ flowchart TD
 |---|---|---|---|
 | **Auth & Storage** | `auth_storage_api_test.go` | Đăng ký hợp lệ, trùng username (`409`), đăng nhập sai mật khẩu (`401`), rate limiting (`429`), JWT hết hạn / sai thuật toán `alg:none` (`401`), cô lập quyền sở hữu ghi chú (`403`) | Đạt |
 | **Client Crypto & E2EE** | `crypto_e2ee_client_test.go` | Mã hóa/giải mã AES-256-GCM, phát hiện sai khóa/sửa bản mã, tính duy nhất của nonce (100 lần liên tiếp), trao đổi khóa X25519 + HKDF tạo cùng `session_key`, mỗi phiên một khóa khác nhau, luồng gửi/nhận E2EE | Đạt |
-| **Share URL & Access Control** | `share_test.go`, `share_access_control_test.go` | Sinh/kiểm tra chữ ký HMAC của `share_id`, phân tích fragment `#k=...`, mở link thành công end-to-end, chặn vượt `max_views` (`410`), chặn link hết hạn (`410`), chặn thu hồi (`410`), chặn sửa token (`403`), chặn thiếu JWT khi `require_auth=true` (`401` không trừ lượt xem), goroutine tự xóa dữ liệu hết hạn (`404`) | Đạt |
+| **Share URL & Access Control** | `share_test.go`, `share_access_control_test.go` | Sinh/kiểm tra chữ ký HMAC của `share_id`, kiểm tra scheme `http`/`https`, phân tích fragment `#k=`, mở link thành công end-to-end, sửa `#k=` gây lỗi AES-GCM, không gửi JWT sang origin khác, chặn vượt `max_views` (`410`), chặn link hết hạn (`410`), chặn thu hồi (`410`), chặn sửa token (`403`), chặn thiếu JWT khi `require_auth=true` (`401` không trừ lượt xem), goroutine tự xóa dữ liệu hết hạn (`404`) | Đạt |
+
+> **Tổng hợp kết quả chạy bộ kiểm thử (`project_02_test/run_tests.ps1`, Go 1.27):** **20/20 unit test** (`project_02_source`) và **11/11 integration test** (`project_02_test`) đều **PASS**, `go vet ./...` không có cảnh báo, `scripts/build.ps1` biên dịch thành công `server` và `client`.
 
 ---
 

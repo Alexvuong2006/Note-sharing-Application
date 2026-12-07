@@ -219,6 +219,37 @@ func TestShareURLEndToEndAndAccessControl(t *testing.T) {
 	if len(shares) < 4 {
 		t.Fatalf("expected at least 4 shares in history, got %d", len(shares))
 	}
+
+	// 9. Modified #k= fragment fails AES-256-GCM decryption.
+	keyShare, err := alice.CreateShare(uploaded.NoteID, alicePW, 10*time.Minute, 0, false)
+	if err != nil {
+		t.Fatalf("CreateShare keyShare: %v", err)
+	}
+	urlParts := strings.SplitN(keyShare.ShareURL, "#k=", 2)
+	fragKey := []byte(urlParts[1])
+	if fragKey[0] == 'A' {
+		fragKey[0] = 'B'
+	} else {
+		fragKey[0] = 'A'
+	}
+	tamperedKeyURL := urlParts[0] + "#k=" + string(fragKey)
+	if _, _, _, err := anon.OpenShareURLBytes(tamperedKeyURL); err == nil {
+		t.Fatalf("expected decryption error when #k= fragment is tampered")
+	}
+
+	// 10. Cross-origin share URL must NOT leak Alice's JWT Authorization header.
+	var capturedAuth string
+	evilServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer evilServer.Close()
+
+	evilURL := evilServer.URL + "/s/" + keyShare.ShareID + "#k=" + urlParts[1]
+	_, _, _, _ = alice.OpenShareURLBytes(evilURL)
+	if capturedAuth != "" {
+		t.Fatalf("JWT leaked to cross-origin share URL: Authorization=%q", capturedAuth)
+	}
 }
 
 func TestShareAutoCleanupDeletesExpiredLinks(t *testing.T) {
@@ -251,7 +282,7 @@ func TestShareAutoCleanupDeletesExpiredLinks(t *testing.T) {
 	env.advance(3 * time.Minute)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := env.app.Store().GetShare(sh.ShareID); err != nil {
+		if !env.app.HasShare(sh.ShareID) {
 			// Purged from store! Opening now returns 404 SHARE_NOT_FOUND.
 			_, _, _, openErr := alice.OpenShareURLBytes(sh.ShareURL)
 			assertAPIErrorStatus(t, openErr, http.StatusNotFound, "SHARE_NOT_FOUND")

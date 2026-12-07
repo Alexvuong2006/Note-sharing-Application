@@ -81,6 +81,15 @@ func TestBuildAndParseShareURL(t *testing.T) {
 	if _, _, _, err := ParseShareURL("http://127.0.0.1:8080/s/abc_123"); err == nil {
 		t.Fatalf("expected error when #k= fragment is missing")
 	}
+	for _, badScheme := range []string{
+		"file:///s/abc_123#k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"javascript://host/s/abc_123#k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"ftp://127.0.0.1/s/abc_123#k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+	} {
+		if _, _, _, err := ParseShareURL(badScheme); err == nil {
+			t.Fatalf("expected error for non-http/https scheme %q", badScheme)
+		}
+	}
 }
 
 func TestCleanupGoroutinePurgesExpiredShares(t *testing.T) {

@@ -334,17 +334,23 @@ func runList(defaultServer, defaultConfigDir string, args []string) error {
 			n.NoteID, n.Filename, n.SizeBytes, n.ActiveShares, n.CreatedAt.Format(time.RFC3339))
 		if *showShares || n.ActiveShares > 0 {
 			shares, err := c.ListShares(n.NoteID)
-			if err == nil {
-				for _, sh := range shares {
-					status := "active"
-					if sh.Revoked {
-						status = "revoked"
-					} else if !sh.Active {
-						status = "expired"
-					}
-					fmt.Printf("  share=%s  status=%s  views=%d/%d  require_auth=%v  expires=%s\n",
-						sh.ShareID, status, sh.ViewCount, sh.MaxViews, sh.RequireAuth, sh.ExpiresAt.Format(time.RFC3339))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "  warning: failed to load shares for %s: %v\n", n.NoteID, err)
+				continue
+			}
+			for _, sh := range shares {
+				status := "active"
+				if sh.Revoked {
+					status = "revoked"
+				} else if !sh.Active {
+					status = "expired"
 				}
+				viewsStr := fmt.Sprintf("%d/unlimited", sh.ViewCount)
+				if sh.MaxViews > 0 {
+					viewsStr = fmt.Sprintf("%d/%d", sh.ViewCount, sh.MaxViews)
+				}
+				fmt.Printf("  share=%s  status=%s  views=%s  require_auth=%v  expires=%s\n",
+					sh.ShareID, status, viewsStr, sh.RequireAuth, sh.ExpiresAt.Format(time.RFC3339))
 			}
 		}
 	}

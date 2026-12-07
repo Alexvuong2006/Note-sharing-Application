@@ -145,9 +145,13 @@ func (a *App) SetShareClock(fn func() time.Time) {
 	}
 }
 
-// Store returns the underlying storage.Store (for test assertions on cleanup/purge).
-func (a *App) Store() storage.Store {
-	return a.store
+// HasShare reports whether a share record with shareID currently exists in storage.
+func (a *App) HasShare(shareID string) bool {
+	if a.store == nil {
+		return false
+	}
+	_, err := a.store.GetShare(shareID)
+	return err == nil
 }
 
 // Close stops background cleanup and releases storage resources.

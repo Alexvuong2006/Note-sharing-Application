@@ -1,9 +1,7 @@
 package client
 
 import (
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +12,7 @@ import (
 	"time"
 
 	appcrypto "noteshare/internal/crypto"
+	"noteshare/internal/share"
 )
 
 // ShareMeta represents temporary URL sharing metadata returned by the server.
@@ -57,7 +56,7 @@ func (c *Client) CreateShare(noteID, password string, expiresIn time.Duration, m
 	if err := c.DoJSON(http.MethodPost, "/api/notes/"+url.PathEscape(noteID)+"/share", sess.Token, reqBody, &meta); err != nil {
 		return ShareMeta{}, err
 	}
-	meta.ShareURL = fmt.Sprintf("%s%s#k=%s", c.BaseURL, meta.SharePath, base64.RawURLEncoding.EncodeToString(noteKey))
+	meta.ShareURL = share.BuildShareURL(c.BaseURL, meta.ShareID, noteKey)
 	return meta, nil
 }
 
@@ -85,64 +84,34 @@ func (c *Client) RevokeShare(shareID string) error {
 	return c.DoJSON(http.MethodDelete, "/api/shares/"+url.PathEscape(shareID), sess.Token, nil, nil)
 }
 
-// ParseShareURL extracts the base URL, share_id, and 256-bit note_key from a share URL.
-func ParseShareURL(rawURL string) (baseURL, shareID string, noteKey []byte, err error) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+func (c *Client) openShareURLBytes(rawURL string) (noteID, filename, mimeType string, plaintext []byte, err error) {
+	baseURL, shareID, noteKey, err := share.ParseShareURL(rawURL)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("client: invalid share URL: %w", err)
-	}
-	if u.Scheme == "" || u.Host == "" {
-		return "", "", nil, errors.New("client: share URL must include scheme and host")
-	}
-	const prefix = "/s/"
-	if !strings.HasPrefix(u.Path, prefix) {
-		return "", "", nil, errors.New("client: share URL path must start with /s/")
-	}
-	shareID = strings.TrimPrefix(u.Path, prefix)
-	if shareID == "" || strings.Contains(shareID, "/") {
-		return "", "", nil, errors.New("client: invalid share_id in URL")
-	}
-	frag := strings.TrimSpace(u.Fragment)
-	if !strings.HasPrefix(frag, "k=") {
-		return "", "", nil, errors.New("client: share URL fragment must contain #k=<base64url_key>")
-	}
-	keyB64 := strings.TrimPrefix(frag, "k=")
-	noteKey, err = base64.RawURLEncoding.DecodeString(keyB64)
-	if err != nil {
-		noteKey, err = base64.URLEncoding.DecodeString(keyB64)
-	}
-	if err != nil || len(noteKey) != appcrypto.KeySize {
-		return "", "", nil, errors.New("client: invalid note key in share URL fragment")
-	}
-	return u.Scheme + "://" + u.Host, shareID, noteKey, nil
-}
-
-// OpenShareURLBytes fetches an encrypted note via a temporary share URL and decrypts it
-// locally using the key from the URL fragment (#k=...).
-func (c *Client) OpenShareURLBytes(rawURL string) (string, string, []byte, error) {
-	baseURL, shareID, noteKey, err := ParseShareURL(rawURL)
-	if err != nil {
-		return "", "", nil, err
+		return "", "", "", nil, err
 	}
 	defer appcrypto.ZeroBytes(noteKey)
 
 	req, err := http.NewRequest(http.MethodGet, baseURL+"/s/"+url.PathEscape(shareID), nil)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("client: build share request: %w", err)
+		return "", "", "", nil, fmt.Errorf("client: build share request: %w", err)
 	}
+	// Only send the user's JWT when the share URL targets the exact same server origin as the saved session.
 	if sess, sessErr := LoadSession(c.ConfigDir); sessErr == nil && sess.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+sess.Token)
+		sessBase := strings.TrimRight(strings.TrimSpace(sess.ServerURL), "/")
+		if strings.EqualFold(baseURL, sessBase) {
+			req.Header.Set("Authorization", "Bearer "+sess.Token)
+		}
 	}
 
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("client: request share link failed: %w", err)
+		return "", "", "", nil, fmt.Errorf("client: request share link failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 25<<20))
 	if err != nil {
-		return "", "", nil, fmt.Errorf("client: read share response: %w", err)
+		return "", "", "", nil, fmt.Errorf("client: read share response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var errEnv struct {
@@ -152,13 +121,13 @@ func (c *Client) OpenShareURLBytes(rawURL string) (string, string, []byte, error
 			} `json:"error"`
 		}
 		if json.Unmarshal(rawBody, &errEnv) == nil && (errEnv.Error.Code != "" || errEnv.Error.Message != "") {
-			return "", "", nil, &APIError{
+			return "", "", "", nil, &APIError{
 				StatusCode: resp.StatusCode,
 				Code:       errEnv.Error.Code,
 				Message:    errEnv.Error.Message,
 			}
 		}
-		return "", "", nil, &APIError{
+		return "", "", "", nil, &APIError{
 			StatusCode: resp.StatusCode,
 			Message:    strings.TrimSpace(string(rawBody)),
 		}
@@ -172,36 +141,43 @@ func (c *Client) OpenShareURLBytes(rawURL string) (string, string, []byte, error
 		Nonce      string `json:"nonce"`
 	}
 	if err := json.Unmarshal(rawBody, &payload); err != nil {
-		return "", "", nil, fmt.Errorf("client: decode share response: %w", err)
+		return "", "", "", nil, fmt.Errorf("client: decode share response: %w", err)
 	}
 
 	ct, err := decodeBase64Flexible(payload.Ciphertext)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("client: decode share ciphertext: %w", err)
+		return "", "", "", nil, fmt.Errorf("client: decode share ciphertext: %w", err)
 	}
 	nonce, err := decodeBase64Flexible(payload.Nonce)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("client: decode share nonce: %w", err)
+		return "", "", "", nil, fmt.Errorf("client: decode share nonce: %w", err)
 	}
 
-	plaintext, err := appcrypto.Decrypt(noteKey, nonce, ct, appcrypto.NoteAAD(payload.NoteID))
+	plaintext, err = appcrypto.Decrypt(noteKey, nonce, ct, appcrypto.NoteAAD(payload.NoteID))
 	if err != nil {
-		return "", "", nil, fmt.Errorf("client: decrypt shared note (wrong key or tampered data): %w", err)
+		return "", "", "", nil, fmt.Errorf("client: decrypt shared note (wrong key or tampered data): %w", err)
 	}
-	return payload.Filename, payload.MimeType, plaintext, nil
+	return payload.NoteID, payload.Filename, payload.MimeType, plaintext, nil
+}
+
+// OpenShareURLBytes fetches an encrypted note via a temporary share URL and decrypts it
+// locally using the key from the URL fragment (#k=...).
+func (c *Client) OpenShareURLBytes(rawURL string) (string, string, []byte, error) {
+	_, filename, mimeType, plaintext, err := c.openShareURLBytes(rawURL)
+	return filename, mimeType, plaintext, err
 }
 
 // OpenShareURL fetches, decrypts, and writes a shared note to outPath
 // (or to the note's original filename in the current working directory if outPath is empty).
 func (c *Client) OpenShareURL(rawURL, outPath string) (string, error) {
-	filename, _, plaintext, err := c.OpenShareURLBytes(rawURL)
+	noteID, filename, _, plaintext, err := c.openShareURLBytes(rawURL)
 	if err != nil {
 		return "", err
 	}
 	defer appcrypto.ZeroBytes(plaintext)
 
 	if strings.TrimSpace(outPath) == "" {
-		outPath = sanitizeOutputFilename(filename, "shared_note")
+		outPath = sanitizeOutputFilename(filename, noteID)
 	}
 	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o700); err != nil {

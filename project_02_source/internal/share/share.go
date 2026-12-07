@@ -236,7 +236,12 @@ func (s *Service) handleCreateShare(store storage.Store) http.HandlerFunc {
 
 		var req createShareRequest
 		if r.Body != nil && r.ContentLength != 0 {
-			if err := decodeJSON(w, r, maxJSONBodyBytes, &req); err != nil {
+			if err := decodeJSON(w, r, maxJSONBodyBytes, &req); err != nil && !errors.Is(err, io.EOF) {
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds maximum allowed size")
+					return
+				}
 				writeError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON request body")
 				return
 			}
@@ -486,8 +491,12 @@ func ParseShareURL(rawURL string) (baseURL, shareID string, noteKey []byte, err 
 	if err != nil {
 		return "", "", nil, fmt.Errorf("share: invalid URL: %w", err)
 	}
-	if u.Scheme == "" || u.Host == "" {
-		return "", "", nil, errors.New("share: URL must include scheme and host")
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", nil, errors.New("share: URL scheme must be http or https")
+	}
+	if u.Host == "" {
+		return "", "", nil, errors.New("share: URL must include host")
 	}
 	const prefix = "/s/"
 	if !strings.HasPrefix(u.Path, prefix) {
@@ -511,7 +520,7 @@ func ParseShareURL(rawURL string) (baseURL, shareID string, noteKey []byte, err 
 		return "", "", nil, errors.New("share: invalid note key in URL fragment")
 	}
 
-	baseURL = u.Scheme + "://" + u.Host
+	baseURL = scheme + "://" + u.Host
 	return baseURL, shareID, noteKey, nil
 }
 
