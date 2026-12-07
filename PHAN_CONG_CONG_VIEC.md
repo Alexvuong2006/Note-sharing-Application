@@ -183,6 +183,6 @@ Note-sharing-Application/
 | K8, K11 | Vương Hữu Khang | 🟨 Đang làm | Đã có `scripts/package.ps1` và điểm ghép `ShareRegistrar`; chờ merge phần của Minh & Mạnh để tích hợp và đóng gói `.zip` cuối cùng |
 | M1–M7 | Lâm Duy Minh | ✅ Hoàn thành | Đã triển khai `docs/AES_MODES.md`, `internal/crypto`, `internal/e2ee`, `internal/client`, `pkg/clientapp`, `cmd/client`, bộ test M6 và phần báo cáo M7 trên nhánh `feature/crypto-e2ee-client` |
 | M8 | Lâm Duy Minh | ⬜ Chưa bắt đầu | Chờ phần báo cáo của Mạnh (H8) để tổng hợp PDF cuối cùng |
-| H1–H8 | Tạ Quang Mạnh | ⬜ Chưa bắt đầu | |
+| H1–H8 | Tạ Quang Mạnh | ✅ Hoàn thành | Đã hoàn thành `docs/SHARE_URL.md`, `internal/share`, tích hợp `serverapp`/`cmd/server`, lệnh CLI `share`/`open`/`revoke`/`list` trong `internal/client` & `cmd/client`, bộ test `share_test.go` & `share_access_control_test.go`, và phần báo cáo H8 |
 
 Trạng thái: ⬜ Chưa bắt đầu · 🟨 Đang làm · ✅ Hoàn thành · 🟥 Bị chặn

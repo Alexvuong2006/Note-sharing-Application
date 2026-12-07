@@ -40,6 +40,12 @@ func main() {
 		err = runReceive(defaultServer, defaultConfigDir, args)
 	case "list":
 		err = runList(defaultServer, defaultConfigDir, args)
+	case "share":
+		err = runShare(defaultServer, defaultConfigDir, args)
+	case "open":
+		err = runOpen(defaultServer, defaultConfigDir, args)
+	case "revoke":
+		err = runRevoke(defaultServer, defaultConfigDir, args)
 	case "delete":
 		err = runDelete(defaultServer, defaultConfigDir, args)
 	case "-h", "--help", "help":
@@ -72,7 +78,11 @@ Commands:
                                                  Send note via E2EE (X25519 + HKDF-SHA256)
   receive   [-p <pass>] [-o <out>] [--keep] [message_id]
                                                  List inbox or decrypt an E2EE message
-  list                                           List your uploaded notes
+  list      [--shares]                           List your uploaded notes (and share status)
+  share     [-p <pass>] [--expire 24h] [--max-views 0] [--require-auth] <note_id>
+                                                 Create a temporary share URL (#k=...)
+  open      [-o <out>] <share_url>               Download & decrypt a note from a share URL
+  revoke    <share_id>                           Revoke a temporary share link
   delete    <note_id>                            Delete one of your notes
 
 Common flags (supported on every command):
@@ -306,7 +316,8 @@ func runList(defaultServer, defaultConfigDir string, args []string) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	serverURL := fs.String("server", defaultServer, "server base URL")
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
-	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
+	showShares := fs.Bool("shares", false, "include share links for each note")
+	if err := fs.Parse(reorderArgs(args, map[string]bool{"shares": true})); err != nil {
 		return err
 	}
 	c := client.New(*serverURL, *configDir)
@@ -321,7 +332,99 @@ func runList(defaultServer, defaultConfigDir string, args []string) error {
 	for _, n := range notes {
 		fmt.Printf("%s  file=%-24s  bytes=%-8d  active_shares=%d  created=%s\n",
 			n.NoteID, n.Filename, n.SizeBytes, n.ActiveShares, n.CreatedAt.Format(time.RFC3339))
+		if *showShares || n.ActiveShares > 0 {
+			shares, err := c.ListShares(n.NoteID)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "  warning: failed to load shares for %s: %v\n", n.NoteID, err)
+				continue
+			}
+			for _, sh := range shares {
+				status := "active"
+				if sh.Revoked {
+					status = "revoked"
+				} else if !sh.Active {
+					status = "expired"
+				}
+				viewsStr := fmt.Sprintf("%d/unlimited", sh.ViewCount)
+				if sh.MaxViews > 0 {
+					viewsStr = fmt.Sprintf("%d/%d", sh.ViewCount, sh.MaxViews)
+				}
+				fmt.Printf("  share=%s  status=%s  views=%s  require_auth=%v  expires=%s\n",
+					sh.ShareID, status, viewsStr, sh.RequireAuth, sh.ExpiresAt.Format(time.RFC3339))
+			}
+		}
 	}
+	return nil
+}
+
+func runShare(defaultServer, defaultConfigDir string, args []string) error {
+	fs := flag.NewFlagSet("share", flag.ContinueOnError)
+	serverURL := fs.String("server", defaultServer, "server base URL")
+	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
+	password := fs.String("p", "", "account password (to unwrap note_key)")
+	expireStr := fs.String("expire", "24h", "expiration duration (e.g. 10m, 24h)")
+	maxViews := fs.Int("max-views", 0, "maximum views (0 = unlimited)")
+	requireAuth := fs.Bool("require-auth", false, "require JWT authentication to open link")
+	if err := fs.Parse(reorderArgs(args, map[string]bool{"require-auth": true})); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: client share [-p <password>] [--expire 24h] [--max-views 0] [--require-auth] <note_id>")
+	}
+	ttl, err := time.ParseDuration(*expireStr)
+	if err != nil || ttl <= 0 {
+		return fmt.Errorf("invalid --expire duration %q", *expireStr)
+	}
+	pw, err := resolvePassword(*password)
+	if err != nil {
+		return err
+	}
+	c := client.New(*serverURL, *configDir)
+	meta, err := c.CreateShare(fs.Arg(0), pw, ttl, *maxViews, *requireAuth)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Share URL: %s\n", meta.ShareURL)
+	fmt.Printf("Share ID:  %s (expires=%s, max_views=%d, require_auth=%v)\n",
+		meta.ShareID, meta.ExpiresAt.Format(time.RFC3339), meta.MaxViews, meta.RequireAuth)
+	return nil
+}
+
+func runOpen(defaultServer, defaultConfigDir string, args []string) error {
+	fs := flag.NewFlagSet("open", flag.ContinueOnError)
+	serverURL := fs.String("server", defaultServer, "server base URL")
+	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
+	outPath := fs.String("o", "", "output file path (default: original filename)")
+	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: client open [-o <out>] <share_url>")
+	}
+	c := client.New(*serverURL, *configDir)
+	savedPath, err := c.OpenShareURL(fs.Arg(0), *outPath)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Decrypted shared note and saved to %s\n", savedPath)
+	return nil
+}
+
+func runRevoke(defaultServer, defaultConfigDir string, args []string) error {
+	fs := flag.NewFlagSet("revoke", flag.ContinueOnError)
+	serverURL := fs.String("server", defaultServer, "server base URL")
+	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
+	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: client revoke <share_id>")
+	}
+	c := client.New(*serverURL, *configDir)
+	if err := c.RevokeShare(fs.Arg(0)); err != nil {
+		return err
+	}
+	fmt.Printf("Revoked share link %s\n", fs.Arg(0))
 	return nil
 }
 

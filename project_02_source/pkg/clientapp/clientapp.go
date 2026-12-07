@@ -32,6 +32,8 @@ type (
 	Session       = client.Session
 	NoteMeta      = client.NoteMeta
 	InboxItemMeta = client.InboxItemMeta
+	ShareMeta     = client.ShareMeta
+	APIError      = client.APIError
 )
 
 // NewClient creates a Note-Sharing client targeting baseURL with local state in configDir.
