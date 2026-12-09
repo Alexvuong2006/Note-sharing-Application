@@ -182,7 +182,7 @@ Note-sharing-Application/
 | K1–K10 | Vương Hữu Khang | ✅ Hoàn thành | Đã merge PR #1 (Server, Storage, Auth/JWT, Notes/E2EE API, K9, K10); đã review & merge PR #2 (Minh), PR #4 (Mạnh); hoàn tất tích hợp end-to-end (K8), benchmark thực tế và đồng bộ tài liệu |
 | K11 | Vương Hữu Khang | 🟨 Đang làm | Đã chuẩn bị sẵn `scripts/package.ps1` đúng chuẩn `Lab02.pdf`; chờ báo cáo PDF (M8) để đóng gói `.zip` và kiểm thử bản giải nén sạch |
 | M1–M7 | Lâm Duy Minh | ✅ Hoàn thành | Đã merge PR #2 vào `main` (`docs/AES_MODES.md`, `internal/crypto`, `internal/e2ee`, `internal/client`, `pkg/clientapp`, `cmd/client`, test M6 và bản thảo báo cáo M7) |
-| M8 | Lâm Duy Minh | 🟨 Đang làm | Đã có đủ 3 phần bản thảo + bảng benchmark/tích hợp trong `project_02_report/sections/`; tổng hợp và xuất báo cáo PDF cuối cùng |
+| M8 | Lâm Duy Minh | ✅ Hoàn thành | Đã tổng hợp và xuất báo cáo PDF hoàn chỉnh tại `project_02_report/Bao_Cao_Do_An_02_Nhom_10.pdf` (nhánh `docs/report-pdf-m8`, sẵn sàng cho bước đóng gói K11) |
 | H1–H8 | Tạ Quang Mạnh | ✅ Hoàn thành | Đã merge PR #4 vào `main` (`docs/SHARE_URL.md`, `internal/share`, tích hợp `serverapp`/`cmd/server`, lệnh CLI `share`/`open`/`revoke`/`list`, test H6–H7 và bản thảo báo cáo H8) |
 
 Trạng thái: ⬜ Chưa bắt đầu · 🟨 Đang làm · ✅ Hoàn thành · 🟥 Bị chặn
