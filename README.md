@@ -142,3 +142,11 @@ Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8
 cd project_02_test
 go test -run=^$ -bench=. -benchmem ./...
 ```
+
+### 5. Đóng gói và kiểm chứng bài nộp (K11)
+
+Đóng gói file `<MSSV>.zip` đúng cấu trúc `Lab02.pdf` (`project_02_source`, `project_02_report/*.pdf`, `project_02_test`) và tự động kiểm chứng biên dịch + chạy toàn bộ bộ kiểm thử trên bản giải nén sạch:
+
+```powershell
+.\scripts\verify_package.ps1
+```

@@ -180,7 +180,7 @@ Note-sharing-Application/
 | Mã | Người phụ trách | Trạng thái | Ghi chú |
 |---|---|---|---|
 | K1–K10 | Vương Hữu Khang | ✅ Hoàn thành | Đã merge PR #1 (Server, Storage, Auth/JWT, Notes/E2EE API, K9, K10); đã review & merge PR #2 (Minh), PR #4 (Mạnh); hoàn tất tích hợp end-to-end (K8), benchmark thực tế và đồng bộ tài liệu |
-| K11 | Vương Hữu Khang | 🟨 Đang làm | Đã chuẩn bị sẵn `scripts/package.ps1` đúng chuẩn `Lab02.pdf`; chờ báo cáo PDF (M8) để đóng gói `.zip` và kiểm thử bản giải nén sạch |
+| K11 | Vương Hữu Khang | ✅ Hoàn thành | Đã đóng gói `24120070-24120089-24120091.zip` đúng chuẩn `Lab02.pdf`, bổ sung `scripts/verify_package.ps1` và kiểm chứng build + `run_tests.ps1` (20/20 unit + 11/11 integration PASS) trên thư mục giải nén sạch |
 | M1–M7 | Lâm Duy Minh | ✅ Hoàn thành | Đã merge PR #2 vào `main` (`docs/AES_MODES.md`, `internal/crypto`, `internal/e2ee`, `internal/client`, `pkg/clientapp`, `cmd/client`, test M6 và bản thảo báo cáo M7) |
 | M8 | Lâm Duy Minh | ✅ Hoàn thành | Đã tổng hợp và xuất báo cáo PDF hoàn chỉnh tại `project_02_report/Bao_Cao_Do_An_02_Nhom_10.pdf` (nhánh `docs/report-pdf-m8`, sẵn sàng cho bước đóng gói K11) |
 | H1–H8 | Tạ Quang Mạnh | ✅ Hoàn thành | Đã merge PR #4 vào `main` (`docs/SHARE_URL.md`, `internal/share`, tích hợp `serverapp`/`cmd/server`, lệnh CLI `share`/`open`/`revoke`/`list`, test H6–H7 và bản thảo báo cáo H8) |
