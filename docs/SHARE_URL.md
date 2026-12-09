@@ -167,7 +167,7 @@ Xác thực liên kết chia sẻ và trả về dữ liệu mã hóa (`cipherte
 
 ## 5. Tự động dọn dẹp dữ liệu hết hạn
 
-Module `internal/share` cung cấp goroutine dọn dẹp chạy định kỳ (`StartCleanup(ctx, interval)`):
+Module `internal/share` cung cấp goroutine dọn dẹp chạy định kỳ (`StartCleanup(ctx, store, interval)`):
 - Theo chu kỳ cấu hình (mặc định `1m` trên production, có thể chỉnh ngắn hơn trong kiểm thử), goroutine gọi `store.PurgeExpiredShares(time.Now().UTC())` (và có thể dọn kèm `PurgeExpiredInbox`).
 - Tất cả các liên kết đã hết hạn, đã bị thu hồi hoặc đã hết lượt xem (`!s.IsActive(now)`) bị xóa khỏi cơ sở dữ liệu.
 - Goroutine dừng an toàn khi `context.Context` bị hủy lúc server shutdown.
