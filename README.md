@@ -94,6 +94,19 @@ Kiểm tra server đang hoạt động:
 curl http://127.0.0.1:8080/api/health
 ```
 
+#### Chạy Server trên địa chỉ IP mạng nội bộ (LAN) để nhiều máy cùng kết nối
+
+1. Khởi chạy Server lắng nghe trên tất cả card mạng của máy chủ:
+   ```powershell
+   $env:SERVER_ADDR = "0.0.0.0:8080"
+   .\bin\server.exe
+   ```
+2. Xem địa chỉ IPv4 nội bộ của máy chạy Server (ví dụ `ipconfig` trên Windows hoặc `ip addr` trên Linux, giả sử `192.168.1.50`) và cho phép cổng TCP `8080` qua tường lửa nội bộ (nếu bật Windows Firewall).
+3. Từ máy khách khác trong cùng mạng LAN/Wi-Fi, kết nối qua cờ `--server` hoặc biến môi trường `NOTESHARE_SERVER`:
+   ```bash
+   ./bin/client login --server http://192.168.1.50:8080 -u alice
+   ```
+
 ### 3. Sử dụng Client CLI
 
 Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8080`, biến môi trường `NOTESHARE_SERVER`) và `--config-dir <dir>` (mặc định `~/.noteshare`, biến môi trường `NOTESHARE_CONFIG_DIR`).
