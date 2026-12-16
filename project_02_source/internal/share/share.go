@@ -44,8 +44,9 @@ func DeriveSecret(masterSecret string) []byte {
 type Service struct {
 	hmacSecret []byte
 
-	mu  sync.RWMutex
-	now func() time.Time
+	mu           sync.RWMutex
+	now          func() time.Time
+	webSharePage http.HandlerFunc
 }
 
 // NewService constructs a share Service using hmacSecret (must be >= 16 bytes).
@@ -76,6 +77,42 @@ func (s *Service) currentTime() time.Time {
 	fn := s.now
 	s.mu.RUnlock()
 	return fn().UTC()
+}
+
+// SetWebSharePage configures an optional HTML page handler served when a browser
+// navigates directly to GET /s/{share_id} (Accept: text/html), without consuming a view.
+func (s *Service) SetWebSharePage(fn http.HandlerFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.webSharePage = fn
+}
+
+func (s *Service) getWebSharePage() http.HandlerFunc {
+	s.mu.RLock()
+	fn := s.webSharePage
+	s.mu.RUnlock()
+	return fn
+}
+
+// wantsHTML reports whether the request is a browser page navigation expecting HTML
+// rather than a CLI or JS fetch requesting the encrypted note JSON payload.
+func wantsHTML(r *http.Request) bool {
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "json") {
+		return false
+	}
+	accept := strings.ToLower(r.Header.Get("Accept"))
+	if accept == "" {
+		return false
+	}
+	htmlIdx := strings.Index(accept, "text/html")
+	if htmlIdx < 0 {
+		return false
+	}
+	jsonIdx := strings.Index(accept, "application/json")
+	if jsonIdx >= 0 && jsonIdx < htmlIdx {
+		return false
+	}
+	return true
 }
 
 // GenerateShareID creates a 128-bit random token signed with HMAC-SHA256:
@@ -383,6 +420,11 @@ func (s *Service) handleRevokeShare(store storage.Store) http.HandlerFunc {
 
 func (s *Service) handleAccessShare(store storage.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if page := s.getWebSharePage(); page != nil && wantsHTML(r) {
+			page(w, r)
+			return
+		}
+
 		shareID := strings.TrimSpace(r.PathValue("share_id"))
 		if !s.VerifyShareID(shareID) {
 			writeError(w, http.StatusForbidden, "INVALID_SHARE_TOKEN", "invalid or tampered share token")

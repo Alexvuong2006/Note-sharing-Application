@@ -133,16 +133,16 @@ Note-sharing-Application/
 4. **Bước 4 (Cả nhóm nghiệm thu → Merge `web` vào `main`):** Chạy full bộ kiểm thử CLI + Web + LAN + GitHub Pages; cập nhật báo cáo/README nếu cần; mở PR cuối cùng merge `web` → `main` và đóng gói lại `.zip`.
 
 ### 4.2 Quy ước Git & PR cho giai đoạn Web
-- Luôn tạo nhánh tính năng từ **`web`** (không tách từ `main`):
+- Luôn tạo nhánh tính năng từ **`web`** (không tách từ `main`; lưu ý **không** dùng tiền tố `web/` vì Git đã có nhánh `web`, dùng tiền tố `feat/web-`):
   ```bash
   git fetch origin
   git checkout web
   git pull origin web
-  git checkout -b web/<mảng>-<mô-tả>
+  git checkout -b feat/web-<mảng>-<mô-tả>
   ```
-- Khi tạo Pull Request trên GitHub, **bắt buộc chọn base branch là `web`** (`base: web` ← `compare: web/<mảng>-<mô-tả>`):
+- Khi tạo Pull Request trên GitHub, **bắt buộc chọn base branch là `web`** (`base: web` ← `compare: feat/web-<mảng>-<mô-tả>`):
   ```bash
-  gh pr create --base web --head web/<mảng>-<mô-tả> ...
+  gh pr create --base web --head feat/web-<mảng>-<mô-tả> ...
   ```
 - Mọi PR vào `web` vẫn phải đảm bảo:
   1. `.\scripts\build.ps1` biên dịch thành công cả `server`, `client` và `wasm`.
@@ -155,7 +155,8 @@ Note-sharing-Application/
 
 | Mã công việc | Người phụ trách | Trạng thái | Ghi chú |
 |---|---|---|---|
-| W-K1 .. W-K6 | Vương Hữu Khang | ⬜ Chưa bắt đầu | Base branch: `web` |
+| W-K1 .. W-K5 | Vương Hữu Khang | ✅ Hoàn thành | Đã triển khai CORS, static Web UI (`<base href="/">` rewrite, MIME `application/wasm`), content-negotiation `GET /s/{share_id}`, build WASM, workflow GitHub Pages & bộ test backend Web (PR vào `web`) |
+| W-K6 | Vương Hữu Khang | ⬜ Chưa bắt đầu | Tích hợp cuối sau khi Minh (W-M1..W-M6) & Mạnh (W-H1..W-H4) merge vào `web`, kiểm chứng đóng gói và merge `web` → `main` |
 | W-M1 .. W-M6 | Lâm Duy Minh | ⬜ Chưa bắt đầu | Base branch: `web` |
 | W-H1 .. W-H4 | Tạ Quang Mạnh | ⬜ Chưa bắt đầu | Base branch: `web` |
 
