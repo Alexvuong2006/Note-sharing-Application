@@ -1,0 +1,67 @@
+name: Deploy Web UI to GitHub Pages
+
+on:
+  push:
+    branches:
+      - web
+      - main
+    paths:
+      - "project_02_source/web/**"
+      - "project_02_source/cmd/wasm/**"
+      - "project_02_source/internal/crypto/**"
+      - "project_02_source/internal/e2ee/**"
+      - ".github/workflows/deploy-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: project_02_source/go.mod
+
+      - name: Build Go WebAssembly (if cmd/wasm exists)
+        working-directory: project_02_source
+        run: |
+          if [ -d "./cmd/wasm" ]; then
+            mkdir -p web/wasm
+            GOOS=js GOARCH=wasm go build -o web/wasm/noteshare_crypto.wasm ./cmd/wasm
+            GOROOT_DIR="$(go env GOROOT)"
+            if [ -f "$GOROOT_DIR/lib/wasm/wasm_exec.js" ]; then
+              cp "$GOROOT_DIR/lib/wasm/wasm_exec.js" web/wasm/wasm_exec.js
+            else
+              cp "$GOROOT_DIR/misc/wasm/wasm_exec.js" web/wasm/wasm_exec.js
+            fi
+          else
+            echo "cmd/wasm not present yet; deploying static web shell."
+          fi
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: project_02_source/web
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
