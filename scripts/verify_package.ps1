@@ -17,11 +17,15 @@ try {
     $normalized = $entries | ForEach-Object { $_.FullName -replace '\\', '/' }
     $pdfEntries = $normalized | Where-Object { $_ -like "project_02_report/*.pdf" }
     $draftEntries = $normalized | Where-Object { $_ -like "project_02_report/sections/*" }
-    $secretEntries = $normalized | Where-Object { $_ -match '(\.env$|\.db$|\.exe$|\.key$)' }
+    $secretEntries = $normalized | Where-Object { $_ -match '(\.env$|\.db$|\.exe$|\.key$|\.wasm$)' }
+    $webIndex = $normalized | Where-Object { $_ -eq "project_02_source/web/index.html" }
+    $webShare = $normalized | Where-Object { $_ -eq "project_02_source/web/js/share_ui.js" }
+    $wasmMain = $normalized | Where-Object { $_ -eq "project_02_source/cmd/wasm/main_wasm.go" }
 
     if (-not $pdfEntries) { throw "Khong tim thay file *.pdf trong project_02_report/ cua file zip" }
     if ($draftEntries)    { throw "File zip van con chua thu muc nhap project_02_report/sections/" }
-    if ($secretEntries)   { throw "File zip chua tep cam (env/db/exe/key): $($secretEntries -join ', ')" }
+    if ($secretEntries)   { throw "File zip chua tep cam (env/db/exe/key/wasm): $($secretEntries -join ', ')" }
+    if (-not $webIndex -or -not $webShare -or -not $wasmMain) { throw "File zip thieu ma nguon Web/WASM bat buoc" }
 
     $size = (Get-Item $ZipPath).Length
     $sha256 = (Get-FileHash -Algorithm SHA256 $ZipPath).Hash
@@ -45,6 +49,17 @@ try {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         go build -o (Join-Path $CleanDir "client.exe") ./cmd/client
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $env:GOOS = "js"
+        $env:GOARCH = "wasm"
+        try {
+            go vet ./cmd/wasm
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            go build -o (Join-Path $CleanDir "noteshare_crypto.wasm") ./cmd/wasm
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } finally {
+            Remove-Item Env:GOOS -ErrorAction SilentlyContinue
+            Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
+        }
     } finally {
         Pop-Location
     }

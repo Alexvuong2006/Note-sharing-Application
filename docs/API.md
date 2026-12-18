@@ -409,10 +409,28 @@ type ShareRegistrar interface {
 
 | Endpoint | Quyền | Mô tả |
 |---|---|---|
-| `POST /api/notes/{id}/share` | **[Auth]** | Tạo liên kết chia sẻ tạm thời (`expires_at`, `max_views`, `require_auth`) |
+| `POST /api/notes/{id}/share` | **[Auth]** | Tạo liên kết chia sẻ tạm thời (`expires_in` hoặc `expires_at`, `max_views`, `require_auth`) |
 | `GET /api/notes/{id}/shares` | **[Auth]** | Liệt kê các liên kết chia sẻ của ghi chú |
 | `DELETE /api/shares/{share_id}` | **[Auth]** | Thu hồi liên kết chia sẻ |
 | `GET /s/{share_id}` | Tùy `require_auth` | Xác thực metadata và trả về `ciphertext` + `nonce` (trả `410 Gone` nếu hết hạn/hết lượt/đã thu hồi) |
 
 > **Lưu ý bảo mật URL:** khóa giải mã (`note_key`) nằm trong URL fragment (`http://host:port/s/<share_id>#k=<base64url(note_key)>`) nên không bao giờ được gửi lên server.
+
+---
+
+## 7. Tích hợp Giao diện Web (CORS, Static Assets & Content-Negotiation)
+
+### 7.1 CORS Middleware
+- Bật thông qua biến môi trường `CORS_ALLOWED_ORIGINS` (danh sách origin cách nhau bằng dấu phẩy, ví dụ `https://alexvuong2006.github.io`, hoặc `*` cho môi trường dev).
+- Luôn gắn `Vary: Origin`. Cho phép phương thức `GET, POST, PUT, DELETE, OPTIONS` với header `Authorization, Content-Type, Accept`, và expose `Retry-After` (hỗ trợ hiển thị thời gian chờ khi gặp `429`).
+- Request preflight `OPTIONS` từ origin hợp lệ trả `204 No Content`; từ origin không nằm trong allowlist trả `403 Forbidden` với mã `CORS_ORIGIN_DENIED`.
+
+### 7.2 Phục vụ tài nguyên Web tĩnh & Security Headers
+- Khi `WEB_DIR` hợp lệ (mặc định tự tìm `./project_02_source/web` hoặc `./web`), server phục vụ `/`, `/index.html`, `/css/*`, `/js/*`, `/wasm/*`, `/favicon.ico`.
+- Gắn tường minh `Content-Type: application/wasm` cho tệp `.wasm`, `Referrer-Policy: no-referrer` trên toàn bộ phản hồi (tránh rò rỉ `#k=` qua Referer), và `Content-Security-Policy` cho phép `'wasm-unsafe-eval'` + `worker-src 'self' blob:` (chạy Go WASM trong Web Worker).
+
+### 7.3 Content-Negotiation trên `GET /s/{share_id}`
+- **Trình duyệt mở trực tiếp trang** (`Accept` ưu tiên `text/html` và **không** truyền `?format=json`): server trả `index.html` đã rewrite `<base href="./">` → `<base href="/">` để tải đúng tài nguyên tĩnh, và **không trừ `view_count`**.
+- **CLI / API / Web fetch JSON** (`Accept: application/json`, `*/*`, hoặc `?format=json`): server xác thực HMAC, `require_auth`, thời hạn, tăng `view_count` nguyên tử và trả JSON chứa `ciphertext` + `nonce` để client giải mã bằng `#k=`.
+
 
