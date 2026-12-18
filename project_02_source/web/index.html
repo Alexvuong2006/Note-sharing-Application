@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <base href="./">
+  <title>NoteShare — Zero-Knowledge Note Sharing</title>
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Persistent top header -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">NS</span>
+          <div class="brand-text">
+            <span class="brand-name">NoteShare</span>
+            <span class="brand-sub">AES-256-GCM · X25519 E2EE</span>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <div class="server-pill" title="Địa chỉ máy chủ Go Backend">
+            <span id="server-status-dot" class="status-dot dot-idle" aria-hidden="true"></span>
+            <label for="server-url-input" class="sr-only">Server URL</label>
+            <input id="server-url-input" type="url" class="server-input" placeholder="http://127.0.0.1:8080" autocomplete="off" spellcheck="false">
+            <button id="btn-server-apply" type="button" class="btn btn-xs btn-ghost">Kết nối</button>
+          </div>
+
+          <div id="user-badge" class="user-badge hidden">
+            <span id="user-badge-name" class="mono"></span>
+            <button id="btn-logout" type="button" class="btn btn-xs btn-ghost">Đăng xuất</button>
+          </div>
+
+          <button id="btn-theme-toggle" type="button" class="btn btn-xs btn-ghost" aria-label="Chuyển giao diện sáng/tối">Tối</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Mixed-content / WASM / Actionable status banner -->
+    <div id="banner-container" class="banner-region" role="status" aria-live="polite"></div>
+
+    <!-- Primary navigation (shown when authenticated or opening share links) -->
+    <nav id="main-nav" class="subnav" aria-label="Điều hướng chính">
+      <div class="subnav-inner">
+        <button type="button" class="nav-tab is-active" data-tab="notes" id="tab-notes">Kho ghi chú</button>
+        <button type="button" class="nav-tab" data-tab="e2ee" id="tab-e2ee">
+          Hộp thư E2EE <span id="inbox-count-badge" class="count-pill hidden">0</span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="share-open" id="tab-share-open">Mở link chia sẻ</button>
+        <span id="wasm-status-pill" class="wasm-pill">WASM: đang nạp...</span>
+      </div>
+    </nav>
+
+    <main class="workspace">
+      <!-- Auth view (shown when not logged in and not opening a public /s/{id} link) -->
+      <section id="view-auth" class="auth-layout">
+        <div class="auth-intro">
+          <h1>Chia sẻ ghi chú theo mô hình Zero-Knowledge</h1>
+          <p class="lead">
+            Mọi tệp tin được mã hóa trực tiếp trên trình duyệt bằng <strong>AES-256-GCM</strong> trước khi tải lên.
+            Máy chủ chỉ lưu bản mã và khóa đã bọc, không bao giờ nhìn thấy mật khẩu hay khóa giải mã.
+          </p>
+          <dl class="spec-list">
+            <div>
+              <dt>Dẫn xuất khóa chủ</dt>
+              <dd class="mono">Argon2id (64 MiB, t=2, p=4)</dd>
+            </div>
+            <div>
+              <dt>Mã hóa ghi chú</dt>
+              <dd class="mono">AES-256-GCM + AAD(note_id)</dd>
+            </div>
+            <div>
+              <dt>Trao đổi khóa E2EE</dt>
+              <dd class="mono">Ephemeral X25519 + HKDF-SHA256</dd>
+            </div>
+            <div>
+              <dt>Chia sẻ URL tạm thời</dt>
+              <dd class="mono">/s/{share_id}#k=...</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="panel auth-panel">
+          <div class="segmented" role="tablist" aria-label="Đăng nhập hoặc Đăng ký">
+            <button type="button" class="seg-btn is-active" id="auth-tab-login" data-auth-mode="login" role="tab" aria-selected="true">Đăng nhập</button>
+            <button type="button" class="seg-btn" id="auth-tab-register" data-auth-mode="register" role="tab" aria-selected="false">Đăng ký</button>
+          </div>
+
+          <!-- Login form -->
+          <form id="form-login" class="stack" novalidate>
+            <div class="field">
+              <label for="login-username">Tên đăng nhập</label>
+              <input id="login-username" name="username" type="text" required minlength="3" maxlength="32" autocomplete="username" placeholder="alice">
+            </div>
+            <div class="field">
+              <label for="login-password">Mật khẩu</label>
+              <input id="login-password" name="password" type="password" required minlength="8" maxlength="128" autocomplete="current-password">
+            </div>
+            <p id="login-error" class="form-error hidden" role="alert"></p>
+            <button id="btn-login-submit" type="submit" class="btn btn-primary btn-block">Đăng nhập</button>
+          </form>
+
+          <!-- Register form -->
+          <form id="form-register" class="stack hidden" novalidate>
+            <div class="field">
+              <label for="reg-username">Tên đăng nhập</label>
+              <input id="reg-username" name="username" type="text" required minlength="3" maxlength="32" autocomplete="username" placeholder="alice (3–32 ký tự: a-z, 0-9, ., _, -)">
+            </div>
+            <div class="field">
+              <label for="reg-password">Mật khẩu</label>
+              <input id="reg-password" name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="Tối thiểu 8 ký tự">
+            </div>
+            <div class="field">
+              <label for="reg-password-confirm">Xác nhận mật khẩu</label>
+              <input id="reg-password-confirm" name="password_confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
+            </div>
+            <p class="field-hint">
+              Trình duyệt sẽ sinh <code class="mono">kdf_salt</code> và cặp khóa <code class="mono">X25519</code> cục bộ bằng Go WASM,
+              mã hóa khóa riêng bằng <code class="mono">master_key</code> trước khi gửi lên máy chủ.
+            </p>
+            <p id="reg-error" class="form-error hidden" role="alert"></p>
+            <button id="btn-reg-submit" type="submit" class="btn btn-primary btn-block">Tạo tài khoản &amp; Sinh khóa X25519</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- Tab 1: My Notes (W-M4) -->
+      <section id="view-notes" class="view-section hidden">
+        <div class="section-header">
+          <div>
+            <h2>Kho ghi chú cá nhân</h2>
+            <p class="muted">Tệp tin được mã hóa AES-256-GCM phía trình duyệt trước khi tải lên máy chủ (tối đa 14 MiB tệp gốc).</p>
+          </div>
+          <button id="btn-refresh-notes" type="button" class="btn btn-secondary">Làm mới</button>
+        </div>
+
+        <form id="form-upload-note" class="panel upload-bar">
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Chọn hoặc kéo thả tệp để mã hóa và tải lên">
+            <input id="upload-file-input" type="file" class="sr-only">
+            <span id="dropzone-label">Kéo thả tệp vào đây hoặc <strong>nhấn để chọn tệp</strong> (≤ 14 MiB)</span>
+            <span id="dropzone-meta" class="mono muted"></span>
+          </div>
+          <div class="upload-actions">
+            <button id="btn-upload-submit" type="submit" class="btn btn-primary" disabled>Mã hóa &amp; Tải lên</button>
+          </div>
+        </form>
+
+        <div class="panel table-panel">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Tệp ghi chú</th>
+                <th class="col-num">Kích thước</th>
+                <th class="col-num">Link active</th>
+                <th>Thời gian tạo</th>
+                <th class="col-actions">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="notes-tbody">
+              <tr class="empty-row"><td colspan="5">Chưa có ghi chú nào.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab 2: E2EE Send & Inbox (W-M5) -->
+      <section id="view-e2ee" class="view-section hidden">
+        <div class="section-header">
+          <div>
+            <h2>Chia sẻ đầu-cuối (E2EE)</h2>
+            <p class="muted">Trao đổi khóa tạm Ephemeral X25519 + HKDF-SHA256. Khóa phiên bị xóa khỏi bộ nhớ ngay sau khi dùng.</p>
+          </div>
+          <button id="btn-refresh-inbox" type="button" class="btn btn-secondary">Làm mới hộp thư</button>
+        </div>
+
+        <div class="split-grid">
+          <!-- E2EE Send Panel -->
+          <form id="form-e2ee-send" class="panel stack" novalidate>
+            <h3>Gửi ghi chú E2EE</h3>
+            <div class="field">
+              <label for="e2ee-recipient">Người nhận (username)</label>
+              <input id="e2ee-recipient" type="text" required placeholder="bob" autocomplete="off">
+            </div>
+
+            <div class="segmented segmented-sm" role="tablist" aria-label="Nguồn dữ liệu gửi E2EE">
+              <button type="button" class="seg-btn is-active" data-e2ee-source="file" id="e2ee-src-file">Tệp cục bộ</button>
+              <button type="button" class="seg-btn" data-e2ee-source="note" id="e2ee-src-note">Từ kho ghi chú</button>
+            </div>
+
+            <div id="e2ee-source-file-wrap" class="field">
+              <label for="e2ee-file-input">Chọn tệp gửi đi</label>
+              <input id="e2ee-file-input" type="file">
+            </div>
+
+            <div id="e2ee-source-note-wrap" class="field hidden">
+              <label for="e2ee-note-select">Chọn ghi chú đã tải lên</label>
+              <select id="e2ee-note-select">
+                <option value="">-- Chọn ghi chú --</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="e2ee-expire">Thời hạn hộp thư (tùy chọn)</label>
+              <select id="e2ee-expire">
+                <option value="24h" selected>24 giờ</option>
+                <option value="1h">1 giờ</option>
+                <option value="168h">7 ngày</option>
+                <option value="">Không giới hạn</option>
+              </select>
+            </div>
+
+            <p id="e2ee-send-error" class="form-error hidden" role="alert"></p>
+            <button id="btn-e2ee-send" type="submit" class="btn btn-primary">Mã hóa E2EE &amp; Gửi</button>
+          </form>
+
+          <!-- E2EE Inbox Panel -->
+          <div class="panel stack">
+            <h3>Hộp thư đến (Inbox)</h3>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tệp &amp; Người gửi</th>
+                    <th class="col-num">Kích thước</th>
+                    <th>Hết hạn</th>
+                    <th class="col-actions">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="inbox-tbody">
+                  <tr class="empty-row"><td colspan="4">Hộp thư đến đang trống.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <label class="checkbox-row">
+              <input id="e2ee-keep-checkbox" type="checkbox">
+              <span>Giữ lại bản mã trên máy chủ sau khi giải mã thành công</span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3 / Public Route: Share URL Open container (hook for Manh W-H2) -->
+      <section id="view-share-open" class="view-section hidden">
+        <div id="share-open-mount" class="panel stack">
+          <h2>Mở liên kết chia sẻ tạm thời</h2>
+          <p class="muted">
+            Module mở và giải mã URL chia sẻ <code class="mono">/s/{share_id}#k=...</code> sẽ được gắn bởi <code class="mono">js/share_ui.js</code> (W-H2).
+          </p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Password prompt modal (master_key derived on-demand in RAM, never saved to storage) -->
+  <div id="password-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pw-modal-title">
+    <form id="form-password-modal" class="modal-card stack" novalidate>
+      <div class="modal-header">
+        <h3 id="pw-modal-title">Xác nhận mật khẩu mở khóa</h3>
+        <button id="btn-pw-cancel-x" type="button" class="btn btn-xs btn-ghost" aria-label="Đóng">Đóng</button>
+      </div>
+      <p id="pw-modal-desc" class="muted">
+        Mật khẩu chỉ dùng trong RAM để dẫn xuất <code class="mono">master_key</code> qua Argon2id và bị xóa ngay sau khi hoàn tất.
+      </p>
+      <div class="field">
+        <label for="pw-modal-input">Mật khẩu tài khoản</label>
+        <input id="pw-modal-input" type="password" required autocomplete="current-password">
+      </div>
+      <p id="pw-modal-error" class="form-error hidden" role="alert"></p>
+      <div class="modal-footer">
+        <button id="btn-pw-cancel" type="button" class="btn btn-secondary">Hủy</button>
+        <button id="btn-pw-confirm" type="submit" class="btn btn-primary">Tiếp tục</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Mount root for Manh's Share URL creation/management modal (W-H1) -->
+  <div id="share-modal-root"></div>
+
+  <!-- Quiet busy indicator overlay (non-blocking visual feedback during Argon2id/WASM) -->
+  <div id="busy-overlay" class="busy-pill hidden" role="status" aria-live="polite">
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="busy-text">Đang xử lý mật mã...</span>
+  </div>
+
+  <script src="./js/api.js"></script>
+  <script src="./js/crypto_bridge.js"></script>
+  <script src="./js/app.js"></script>
+  <script src="./js/share_ui.js"></script>
+</body>
+</html>

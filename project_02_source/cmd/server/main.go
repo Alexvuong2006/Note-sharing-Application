@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,8 @@ func main() {
 	jwtTTLStr := envOrDefault("JWT_TTL", "1h")
 	tlsCert := strings.TrimSpace(os.Getenv("TLS_CERT_FILE"))
 	tlsKey := strings.TrimSpace(os.Getenv("TLS_KEY_FILE"))
+	corsOrigins := serverapp.ParseCORSOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	webDir := resolveWebDir(strings.TrimSpace(os.Getenv("WEB_DIR")))
 
 	if pepper == "" {
 		log.Fatal("missing required environment variable AUTH_PEPPER (>= 16 chars)")
@@ -45,9 +48,17 @@ func main() {
 		JWTTTL:               jwtTTL,
 		ShareHMACSecret:      strings.TrimSpace(os.Getenv("SHARE_HMAC_SECRET")),
 		ShareCleanupInterval: time.Minute,
+		CORSAllowedOrigins:   corsOrigins,
+		WebDir:               webDir,
 	})
 	if err != nil {
 		log.Fatalf("failed to initialize server: %v", err)
+	}
+	if webDir != "" {
+		log.Printf("Web UI enabled from %s", webDir)
+	}
+	if len(corsOrigins) > 0 {
+		log.Printf("CORS enabled for origins: %s", strings.Join(corsOrigins, ", "))
 	}
 	defer func() {
 		if err := app.Close(); err != nil {
@@ -95,5 +106,22 @@ func envOrDefault(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// resolveWebDir returns explicitDir if set (so invalid explicit paths fail closed),
+// otherwise auto-detects a local web directory containing index.html.
+func resolveWebDir(explicitDir string) string {
+	if explicitDir != "" {
+		return explicitDir
+	}
+	for _, candidate := range []string{
+		"./project_02_source/web",
+		"./web",
+	} {
+		if info, err := os.Stat(filepath.Join(candidate, "index.html")); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
 }
 

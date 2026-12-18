@@ -35,6 +35,13 @@ type Config struct {
 	ShareRegistrar       api.ShareRegistrar // optional override; nil uses default internal/share service
 	ShareHMACSecret      string             // optional; derived from JWTSecret when empty
 	ShareCleanupInterval time.Duration      // > 0 starts background cleanup goroutine
+	CORSAllowedOrigins   []string           // optional allowlist of cross-origin frontend URLs (e.g. GitHub Pages)
+	WebDir               string             // optional path to static Web UI directory containing index.html
+}
+
+// ParseCORSOrigins splits a comma-separated CORS_ALLOWED_ORIGINS value into normalized origins.
+func ParseCORSOrigins(raw string) []string {
+	return api.ParseCORSOrigins(raw)
 }
 
 // App bundles initialized storage, authentication service, and HTTP handler.
@@ -101,7 +108,22 @@ func New(cfg Config) (*App, error) {
 		shareReg = shareSvc
 	}
 
-	srv := api.NewServer(store, authSvc, shareReg)
+	var webUI *api.WebUI
+	if cfg.WebDir != "" {
+		webUI, err = api.NewWebUI(cfg.WebDir)
+		if err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+		if shareSvc != nil {
+			shareSvc.SetWebSharePage(webUI.ServeIndex("/"))
+		}
+	}
+
+	srv := api.NewServerWithOptions(store, authSvc, shareReg, api.ServerOptions{
+		CORSAllowedOrigins: cfg.CORSAllowedOrigins,
+		WebUI:              webUI,
+	})
 
 	var cleanupCancel context.CancelFunc
 	var cleanupDone <-chan struct{}

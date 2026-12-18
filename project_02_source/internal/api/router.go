@@ -13,6 +13,12 @@ type ShareRegistrar interface {
 	RegisterRoutes(mux *http.ServeMux, store storage.Store, requireAuth, optionalAuth func(http.Handler) http.Handler)
 }
 
+// ServerOptions configures optional HTTP features such as CORS and static Web UI serving.
+type ServerOptions struct {
+	CORSAllowedOrigins []string
+	WebUI              *WebUI
+}
+
 // Server holds HTTP route handlers and dependencies.
 type Server struct {
 	store   storage.Store
@@ -20,8 +26,14 @@ type Server struct {
 	handler http.Handler
 }
 
-// NewServer constructs the HTTP router with all auth, note, E2EE, and optional share routes.
+// NewServer constructs the HTTP router with default options (backwards-compatible).
 func NewServer(store storage.Store, authSvc *auth.Service, shareReg ShareRegistrar) *Server {
+	return NewServerWithOptions(store, authSvc, shareReg, ServerOptions{})
+}
+
+// NewServerWithOptions constructs the HTTP router with auth, note, E2EE, optional share,
+// optional CORS middleware, and optional static Web UI routes.
+func NewServerWithOptions(store storage.Store, authSvc *auth.Service, shareReg ShareRegistrar, opts ServerOptions) *Server {
 	s := &Server{
 		store:   store,
 		authSvc: authSvc,
@@ -62,7 +74,16 @@ func NewServer(store storage.Store, authSvc *auth.Service, shareReg ShareRegistr
 		shareReg.RegisterRoutes(mux, store, requireAuth, optionalAuth)
 	}
 
-	s.handler = recoveryMiddleware(securityHeadersMiddleware(mux))
+	// Optional static Web UI serving (W-K2)
+	if opts.WebUI != nil {
+		opts.WebUI.RegisterRoutes(mux)
+	}
+
+	h := http.Handler(mux)
+	h = corsMiddleware(opts.CORSAllowedOrigins, h)
+	h = securityHeadersMiddleware(h)
+	h = recoveryMiddleware(h)
+	s.handler = h
 	return s
 }
 
@@ -70,4 +91,3 @@ func NewServer(store storage.Store, authSvc *auth.Service, shareReg ShareRegistr
 func (s *Server) Handler() http.Handler {
 	return s.handler
 }
-

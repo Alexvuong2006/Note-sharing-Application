@@ -1,4 +1,4 @@
-﻿# Script đóng gói bài nộp theo cấu trúc Lab02.pdf (K11)
+# Script đóng gói bài nộp theo cấu trúc Lab02.pdf (K11)
 # Lưu ý: Kiểm tra lại thứ tự MSSV theo danh sách lớp trước khi nộp chính thức.
 param(
     [string]$ArchiveName = "24120070-24120089-24120091.zip",
@@ -42,8 +42,8 @@ try {
         }
     }
 
-    # Loai bo du lieu tam / binary bien dich san neu co
-    Get-ChildItem -Path $StagingDir -Recurse -Include "*.db","*.db-wal","*.db-shm","*.exe","*.out","*.test" | Remove-Item -Force -ErrorAction SilentlyContinue
+    # Loai bo du lieu tam / binary bien dich san neu co (bao gom artifact WASM build tu cmd/wasm)
+    Get-ChildItem -Path $StagingDir -Recurse -Include "*.db","*.db-wal","*.db-shm","*.exe","*.out","*.test","*.wasm","wasm_exec.js" | Remove-Item -Force -ErrorAction SilentlyContinue
 
     Compress-Archive -Path (Join-Path $StagingDir "*") -DestinationPath $OutPath -CompressionLevel Optimal
     Write-Host "Da dong goi thanh cong: $OutPath" -ForegroundColor Green

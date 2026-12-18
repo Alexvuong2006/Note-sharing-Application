@@ -1,6 +1,6 @@
 # Note-Sharing Application – Đồ án 2 (Nhóm 10)
 
-Ứng dụng chia sẻ ghi chú bảo mật theo mô hình **Client–Server** (mã hóa AES-256-GCM phía client, xác thực Argon2id + JWT, chia sẻ URL tạm thời zero-knowledge `#k=...` và mã hóa đầu-cuối X25519 + HKDF-SHA256).
+Ứng dụng chia sẻ ghi chú bảo mật theo mô hình **Client–Server** (mã hóa AES-256-GCM phía client, xác thực Argon2id + JWT, chia sẻ URL tạm thời zero-knowledge `#k=...` và mã hóa đầu-cuối X25519 + HKDF-SHA256), hỗ trợ đầy đủ cả **Client CLI** lẫn **Giao diện Web SPA (Go WebAssembly + WebCrypto)**.
 
 - **Môn học:** Nhập môn mã hóa mật mã – Bộ môn Công nghệ Tri thức
 - **Giảng viên thực hành:** Trần Hải Anh Điền
@@ -10,10 +10,12 @@
   - `24120091` – Lâm Duy Minh
 
 **Tài liệu kỹ thuật:**
-- Bảng phân công công việc: [PHAN_CONG_CONG_VIEC.md](PHAN_CONG_CONG_VIEC.md)
+- Bảng phân công công việc (giai đoạn 1 – CLI/Backend): [PHAN_CONG_CONG_VIEC.md](PHAN_CONG_CONG_VIEC.md)
+- Bảng phân công công việc (giai đoạn 2 – Web Upgrade): [PHAN_CONG_WEB.md](PHAN_CONG_WEB.md)
 - Đặc tả REST API: [docs/API.md](docs/API.md)
 - So sánh chế độ AES & lý do chọn AES-256-GCM: [docs/AES_MODES.md](docs/AES_MODES.md)
 - Đặc tả chia sẻ URL tạm thời & kiểm soát truy cập: [docs/SHARE_URL.md](docs/SHARE_URL.md)
+- Giao diện Web (GitHub Pages): https://alexvuong2006.github.io/Note-sharing-Application/
 
 ---
 
@@ -26,17 +28,20 @@
 ```text
 Note-sharing-Application/
 ├── project_02_source/        # Mã nguồn Go (module: noteshare)
-│   ├── cmd/server/           # Điểm vào chương trình server
+│   ├── cmd/server/           # Điểm vào chương trình server (REST API + static Web UI)
 │   ├── cmd/client/           # Điểm vào chương trình client CLI
+│   ├── cmd/wasm/             # Điểm vào biên dịch mật mã Go sang WebAssembly
 │   ├── internal/auth/        # Hashing Argon2id + salt/pepper, JWT HS256, rate limiter
 │   ├── internal/storage/     # FileStore an toàn luồng (db.json nguyên tử + blob ciphertext)
-│   ├── internal/api/         # HTTP router, middleware, handlers (Auth, Notes, E2EE)
-│   ├── internal/share/       # Chia sẻ URL tạm thời (#k=), HMAC-SHA256, goroutine dọn dẹp
+│   ├── internal/api/         # HTTP router, CORS, WebUI static handler, middleware, REST handlers
+│   ├── internal/share/       # Chia sẻ URL tạm thời (#k=), HMAC-SHA256, HTML/JSON negotiation
 │   ├── internal/crypto/      # Mã hóa AES-256-GCM & Key Wrapping (Argon2id)
 │   ├── internal/e2ee/        # Trao đổi khóa X25519 + HKDF-SHA256
 │   ├── internal/client/      # HTTP client, phiên session.json, lệnh quản lý & chia sẻ
 │   ├── pkg/serverapp/        # Wrapper khởi tạo server cho cmd/server và httptest
-│   └── pkg/clientapp/        # Wrapper xuất API client/crypto/e2ee cho bộ kiểm thử
+│   ├── pkg/clientapp/        # Wrapper xuất API client/crypto/e2ee cho bộ kiểm thử
+│   └── web/                  # Giao diện Web SPA tĩnh (HTML/CSS/JS + Web Worker WASM)
+├── .github/workflows/        # CI/CD tự động build WASM & deploy project_02_source/web lên GitHub Pages
 ├── project_02_test/          # Bộ kiểm thử tích hợp, benchmark & script chạy test
 ├── project_02_report/        # Nội dung bản thảo báo cáo và file PDF nộp bài
 ├── docs/                     # Đặc tả API, AES modes và chia sẻ URL
@@ -59,11 +64,13 @@ Note-sharing-Application/
 ./scripts/build.sh
 ```
 
-Hoặc biên dịch thủ công:
+Hoặc biên dịch thủ công (script ở trên đã tự biên dịch cả `server`, `client`, `project_02_source/web/wasm/noteshare_crypto.wasm` và chép `wasm_exec.js`):
 ```bash
 cd project_02_source
 go build -o ../bin/server ./cmd/server
 go build -o ../bin/client ./cmd/client
+GOOS=js GOARCH=wasm go build -o web/wasm/noteshare_crypto.wasm ./cmd/wasm
+cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/wasm/wasm_exec.js
 ```
 
 ### 2. Cấu hình và chạy Server
@@ -75,8 +82,10 @@ Thiết lập các biến môi trường (tham khảo `.env.example`):
 $env:AUTH_PEPPER       = "secret-pepper-it-nhat-32-ky-tu-ngau-nhien"
 $env:JWT_SECRET        = "secret-jwt-it-nhat-32-ky-tu-ngau-nhien"
 $env:SHARE_HMAC_SECRET = "tuy-chon-khoa-hmac-share-it-nhat-16-ky-tu" # bỏ trống sẽ tự dẫn xuất từ JWT_SECRET
-$env:SERVER_ADDR       = "127.0.0.1:8080"
-$env:DATA_DIR          = ".\data"
+$env:SERVER_ADDR          = "127.0.0.1:8080"
+$env:DATA_DIR             = ".\data"
+$env:WEB_DIR              = ".\project_02_source\web" # tùy chọn, tự nhận nếu bỏ trống
+$env:CORS_ALLOWED_ORIGINS = "https://alexvuong2006.github.io" # tùy chọn, cho mô hình tách Frontend
 .\bin\server.exe
 ```
 
@@ -107,7 +116,17 @@ curl http://127.0.0.1:8080/api/health
    ./bin/client login --server http://192.168.1.50:8080 -u alice
    ```
 
-### 3. Sử dụng Client CLI
+### 3. Sử dụng Giao diện Web (Web SPA)
+
+Giao diện Web chạy 100% mật mã phía trình duyệt (Go WASM trong Web Worker + WebCrypto), tương thích hai chiều hoàn toàn với Client CLI (tệp gốc khuyến nghị `≤ 14 MiB` để bản mã Base64 JSON nằm gọn trong giới hạn `20 MiB`).
+
+- **Mô hình 1 – All-in-One (Local / LAN, khuyến nghị khi chạy HTTP):**
+  Sau khi chạy `.\scripts\build.ps1` và khởi động `server`, mở trực tiếp `http://127.0.0.1:8080/` (hoặc `http://<IP_LAN>:8080/` từ máy khác trong cùng mạng). Đường dẫn chia sẻ `/s/<share_id>#k=...` được Go Server tự động trả HTML mà **không trừ lượt xem**, sau đó trình duyệt giải mã cục bộ bằng `#k=`.
+- **Mô hình 2 – Tách Frontend (GitHub Pages) + Backend Go:**
+  Mở https://alexvuong2006.github.io/Note-sharing-Application/, nhập địa chỉ Go Server vào ô **Server URL** ở thanh trên cùng và cấu hình `CORS_ALLOWED_ORIGINS=https://alexvuong2006.github.io` trên Go Server.
+  > **Lưu ý Mixed Content:** Do GitHub Pages chạy HTTPS, trình duyệt sẽ chặn gọi trực tiếp `http://<IP_LAN>:8080` (ngoại trừ `localhost`/`127.0.0.1`). Khi kết nối từ GitHub Pages tới IP LAN/VPS, hãy bật TLS (HTTPS) trên Go Server; nếu chạy HTTP thuần trong mạng nội bộ, hãy dùng trực tiếp Mô hình 1.
+
+### 4. Sử dụng Client CLI
 
 Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8080`, biến môi trường `NOTESHARE_SERVER`) và `--config-dir <dir>` (mặc định `~/.noteshare`, biến môi trường `NOTESHARE_CONFIG_DIR`).
 
@@ -138,9 +157,9 @@ Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8
 ./bin/client delete <note_id>
 ```
 
-### 4. Chạy kiểm thử và benchmark
+### 5. Chạy kiểm thử và benchmark
 
-**Chạy toàn bộ unit test (20) & integration test (11):**
+**Chạy toàn bộ unit test (24) & integration test (17):**
 ```powershell
 # Windows (PowerShell)
 .\project_02_test\run_tests.ps1
@@ -156,7 +175,7 @@ cd project_02_test
 go test -run=^$ -bench=. -benchmem ./...
 ```
 
-### 5. Đóng gói và kiểm chứng bài nộp (K11)
+### 6. Đóng gói và kiểm chứng bài nộp (K11 / W-K6)
 
 Đóng gói file `<MSSV>.zip` đúng cấu trúc `Lab02.pdf` (`project_02_source`, `project_02_report/*.pdf`, `project_02_test`) và tự động kiểm chứng biên dịch + chạy toàn bộ bộ kiểm thử trên bản giải nén sạch:
 
