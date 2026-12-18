@@ -157,7 +157,7 @@ Note-sharing-Application/
 |---|---|---|---|
 | W-K1 .. W-K5 | Vương Hữu Khang | ✅ Hoàn thành | Đã triển khai CORS, static Web UI (`<base href="/">` rewrite, MIME `application/wasm`), content-negotiation `GET /s/{share_id}`, build WASM, workflow GitHub Pages & bộ test backend Web (PR vào `web`) |
 | W-K6 | Vương Hữu Khang | ⬜ Chưa bắt đầu | Tích hợp cuối sau khi Minh (W-M1..W-M6) & Mạnh (W-H1..W-H4) merge vào `web`, kiểm chứng đóng gói và merge `web` → `main` |
-| W-M1 .. W-M6 | Lâm Duy Minh | ⬜ Chưa bắt đầu | Base branch: `web` |
+| W-M1 .. W-M6 | Lâm Duy Minh | ✅ Hoàn thành | Đã hoàn thành `cmd/wasm` (Go WASM + unit test), `web/js/crypto_worker.js`, `crypto_bridge.js`, khung SPA (`index.html`, `styles.css`, `api.js`), luồng Auth/My Notes/E2EE (`app.js`), hook cho `share_ui.js` và test tương thích chéo `web_cli_compat_test.go` (PR vào `web`) |
 | W-H1 .. W-H4 | Tạ Quang Mạnh | ⬜ Chưa bắt đầu | Base branch: `web` |
 
 Trạng thái: ⬜ Chưa bắt đầu · 🟨 Đang làm · ✅ Hoàn thành · 🟥 Bị chặn
