@@ -418,8 +418,289 @@
     });
   }
 
-  // Placeholders populated in subsequent commits (W-M4, W-M5)
-  let refreshNotes = async function () {};
+  // --- My Notes (W-M4) ---
+  function syncE2EENoteSelect() {
+    const sel = $("e2ee-note-select");
+    if (!sel) return;
+    const prev = sel.value;
+    sel.replaceChildren();
+
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = state.notes.length ? "-- Chọn ghi chú --" : "-- Chưa có ghi chú nào --";
+    sel.appendChild(placeholder);
+
+    for (const n of state.notes) {
+      const opt = document.createElement("option");
+      opt.value = n.note_id;
+      opt.textContent = `${n.filename} (${formatBytes(n.size_bytes)})`;
+      sel.appendChild(opt);
+    }
+    if (prev && state.notes.some((n) => n.note_id === prev)) {
+      sel.value = prev;
+    }
+  }
+
+  function renderNotesTable() {
+    const tbody = $("notes-tbody");
+    tbody.replaceChildren();
+
+    if (!state.notes.length) {
+      const tr = document.createElement("tr");
+      tr.className = "empty-row";
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.textContent = "Chưa có ghi chú nào. Hãy chọn một tệp ở trên để mã hóa và tải lên.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      syncE2EENoteSelect();
+      return;
+    }
+
+    for (const note of state.notes) {
+      const tr = document.createElement("tr");
+
+      // File name + note_id
+      const tdName = document.createElement("td");
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "cell-primary";
+      nameSpan.textContent = note.filename;
+      const idSpan = document.createElement("span");
+      idSpan.className = "cell-sub mono";
+      idSpan.textContent = note.note_id;
+      tdName.appendChild(nameSpan);
+      tdName.appendChild(idSpan);
+      tr.appendChild(tdName);
+
+      // Size
+      const tdSize = document.createElement("td");
+      tdSize.className = "col-num mono";
+      tdSize.textContent = formatBytes(note.size_bytes);
+      tr.appendChild(tdSize);
+
+      // Active shares
+      const tdShares = document.createElement("td");
+      tdShares.className = "col-num mono";
+      tdShares.textContent = String(note.active_shares || 0);
+      tr.appendChild(tdShares);
+
+      // Created time
+      const tdTime = document.createElement("td");
+      tdTime.className = "mono";
+      tdTime.textContent = formatTime(note.created_at);
+      tr.appendChild(tdTime);
+
+      // Actions
+      const tdAct = document.createElement("td");
+      tdAct.className = "col-actions";
+      const grp = document.createElement("div");
+      grp.className = "action-group";
+
+      const btnDownload = document.createElement("button");
+      btnDownload.type = "button";
+      btnDownload.className = "btn btn-xs btn-secondary";
+      btnDownload.textContent = "Tải về";
+      btnDownload.addEventListener("click", () => handleDownloadNote(note));
+
+      const btnShare = document.createElement("button");
+      btnShare.type = "button";
+      btnShare.className = "btn btn-xs btn-secondary";
+      btnShare.textContent = "Chia sẻ URL";
+      btnShare.addEventListener("click", () => {
+        if (typeof Hooks.onShareNote === "function") {
+          Hooks.onShareNote(note);
+        } else {
+          showBanner("Tính năng tạo/quản lý Share URL sẽ được gắn bởi js/share_ui.js (W-H1).", "warn");
+        }
+      });
+
+      const btnDelete = document.createElement("button");
+      btnDelete.type = "button";
+      btnDelete.className = "btn btn-xs btn-danger";
+      btnDelete.textContent = "Xóa";
+      btnDelete.addEventListener("click", () => handleDeleteNote(note));
+
+      grp.appendChild(btnDownload);
+      grp.appendChild(btnShare);
+      grp.appendChild(btnDelete);
+      tdAct.appendChild(grp);
+      tr.appendChild(tdAct);
+
+      tbody.appendChild(tr);
+    }
+
+    syncE2EENoteSelect();
+  }
+
+  let refreshNotes = async function () {
+    const sess = API.loadSession();
+    if (!sess) return;
+    try {
+      const res = await API.listNotes();
+      state.notes = Array.isArray(res && res.notes) ? res.notes : [];
+      renderNotesTable();
+    } catch (err) {
+      if (err.status === 401) {
+        API.clearSession();
+        syncAuthUI();
+        showBanner("Phiên JWT đã hết hạn. Vui lòng đăng nhập lại.", "warn");
+        return;
+      }
+      showBanner(`Không tải được danh sách ghi chú: ${err.message}`, "err");
+    }
+  };
+
+  async function handleDownloadNote(note) {
+    const sess = API.loadSession();
+    if (!sess) return;
+    const password = await requestPassword(
+      `Nhập mật khẩu tài khoản "${sess.username}" để giải mã tệp "${note.filename}".`
+    );
+    if (!password) return;
+
+    setBusy(true, "Đang tải bản mã & giải mã AES-256-GCM...");
+    try {
+      const [full, masterKey] = await Promise.all([
+        API.getNote(note.note_id),
+        Crypto.deriveMasterKey(password, sess.kdf_salt),
+      ]);
+      const plain = await Crypto.decryptNote(
+        masterKey,
+        full.note_id,
+        full.ciphertext,
+        full.nonce,
+        full.wrapped_key,
+        full.wrapped_key_nonce
+      );
+      try {
+        triggerDownload(plain, full.filename, full.mime_type);
+      } finally {
+        Crypto.zeroBytes(plain);
+      }
+    } catch (err) {
+      showBanner(`Giải mã ghi chú thất bại (sai mật khẩu hoặc bản mã bị sửa): ${err.message}`, "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteNote(note) {
+    if (!window.confirm(`Xóa ghi chú "${note.filename}" và toàn bộ liên kết chia sẻ đi kèm?`)) {
+      return;
+    }
+    setBusy(true, "Đang xóa ghi chú...");
+    try {
+      await API.deleteNote(note.note_id);
+      await refreshNotes();
+    } catch (err) {
+      showBanner(`Xóa ghi chú thất bại: ${err.message}`, "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function setSelectedUploadFile(file) {
+    state.selectedUploadFile = file || null;
+    const btn = $("btn-upload-submit");
+    const label = $("dropzone-label");
+    const meta = $("dropzone-meta");
+    if (!file) {
+      label.textContent = "Kéo thả tệp vào đây hoặc nhấn để chọn tệp (≤ 14 MiB)";
+      meta.textContent = "";
+      btn.disabled = true;
+      return;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      state.selectedUploadFile = null;
+      label.textContent = "Kéo thả tệp vào đây hoặc nhấn để chọn tệp (≤ 14 MiB)";
+      meta.textContent = "";
+      btn.disabled = true;
+      showBanner(`Tệp "${file.name}" vượt quá giới hạn kích thước an toàn cho JSON Base64 (14 MiB).`, "err");
+      return;
+    }
+    label.textContent = `Đã chọn: ${file.name}`;
+    meta.textContent = formatBytes(file.size);
+    btn.disabled = false;
+  }
+
+  function initNotesUI() {
+    const dropzone = $("dropzone");
+    const fileInput = $("upload-file-input");
+
+    dropzone.addEventListener("click", () => fileInput.click());
+    dropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
+    fileInput.addEventListener("change", () => {
+      setSelectedUploadFile(fileInput.files && fileInput.files[0]);
+    });
+
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("is-dragover");
+    });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("is-dragover"));
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("is-dragover");
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) setSelectedUploadFile(file);
+    });
+
+    $("btn-refresh-notes").addEventListener("click", () => refreshNotes());
+
+    $("form-upload-note").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const file = state.selectedUploadFile;
+      const sess = API.loadSession();
+      if (!file || !sess) return;
+
+      const password = await requestPassword(
+        `Nhập mật khẩu tài khoản "${sess.username}" để mã hóa và bọc khóa cho tệp "${file.name}".`
+      );
+      if (!password) return;
+
+      const btn = $("btn-upload-submit");
+      btn.disabled = true;
+      setBusy(true, "Đang dẫn xuất khóa & mã hóa AES-256-GCM...");
+      try {
+        const plainBytes = new Uint8Array(await file.arrayBuffer());
+        let enc;
+        try {
+          const masterKey = await Crypto.deriveMasterKey(password, sess.kdf_salt);
+          enc = await Crypto.encryptNote(masterKey, "", plainBytes);
+        } finally {
+          Crypto.zeroBytes(plainBytes);
+        }
+
+        setBusy(true, "Đang tải bản mã lên máy chủ...");
+        await API.createNote({
+          note_id: enc.note_id,
+          filename: file.name,
+          mime_type: file.type || "application/octet-stream",
+          ciphertext: enc.ciphertext,
+          nonce: enc.nonce,
+          wrapped_key: enc.wrapped_key,
+          wrapped_key_nonce: enc.wrapped_key_nonce,
+        });
+
+        fileInput.value = "";
+        setSelectedUploadFile(null);
+        await refreshNotes();
+        showBanner(`Đã mã hóa và tải lên "${file.name}" (note_id: ${enc.note_id}).`, "ok");
+      } catch (err) {
+        showBanner(`Tải lên ghi chú thất bại: ${err.message}`, "err");
+        btn.disabled = !state.selectedUploadFile;
+      } finally {
+        setBusy(false);
+      }
+    });
+  }
+
+  // Placeholder populated in Commit 6 (W-M5)
   let refreshInbox = async function () {};
 
   function initNavigation() {
@@ -449,6 +730,7 @@
     initPasswordModal();
     initNavigation();
     initAuthForms();
+    initNotesUI();
     syncAuthUI();
     checkServerHealth();
     initWasm();
