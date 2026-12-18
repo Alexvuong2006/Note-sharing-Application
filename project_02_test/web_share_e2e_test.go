@@ -141,7 +141,7 @@ func TestWebShareE2EHTMLNegotiationCORSAuthAndExpiry(t *testing.T) {
 		t.Fatalf("Login bob: %v", err)
 	}
 
-	// Upload note containing XSS-like filename to verify metadata roundtrip safety.
+	// Upload an encrypted note to verify end-to-end Web share flow.
 	secret := []byte("Web E2EE/Share zero-knowledge payload!")
 	srcFile := filepath.Join(t.TempDir(), "note.txt")
 	if err := os.WriteFile(srcFile, secret, 0o600); err != nil {
@@ -259,5 +259,13 @@ func TestWebShareE2EHTMLNegotiationCORSAuthAndExpiry(t *testing.T) {
 	defer respExp.Body.Close()
 	if respExp.StatusCode != http.StatusGone {
 		t.Fatalf("expected 410 for expired share, got %d", respExp.StatusCode)
+	}
+	var expErr struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(respExp.Body).Decode(&expErr); err != nil || expErr.Error.Code != "SHARE_EXPIRED" {
+		t.Fatalf("expected error.code=SHARE_EXPIRED, got %+v (%v)", expErr, err)
 	}
 }

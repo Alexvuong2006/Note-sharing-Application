@@ -742,8 +742,7 @@ h3 {
 
 @media (max-width: 820px) {
   .auth-layout,
-  .split-grid,
-  .share-form-grid {
+  .split-grid {
     grid-template-columns: 1fr;
   }
   .upload-bar {
@@ -885,4 +884,10 @@ h3 {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-hairline);
   background: var(--bg-surface);
+}
+
+@media (max-width: 820px) {
+  .share-form-grid {
+    grid-template-columns: 1fr;
+  }
 }

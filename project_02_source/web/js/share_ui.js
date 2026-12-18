@@ -23,8 +23,10 @@
 
   let activeShareNote = null;
   let activePreviewObjectURL = null;
-  let currentShareViewURL = "";
-  let lastOpenedShareKey = "";
+  let activePlainCopy = null;
+  let shareViewController = null;
+  let lastAutoOpenedURL = "";
+  let pendingAuthShareURL = "";
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -454,8 +456,8 @@
       }
 
       const expireVal = selExp.value === "custom" ? customExpInput.value.trim() : selExp.value;
-      if (!/^\d+(s|m|h)$/.test(expireVal)) {
-        feedbackEl.textContent = "Thời hạn không hợp lệ (hỗ trợ đơn vị s, m, h; ví dụ: 10m, 24h).";
+      if (!/^[1-9]\d*(s|m|h)$/.test(expireVal)) {
+        feedbackEl.textContent = "Thời hạn không hợp lệ (số dương kèm đơn vị s, m, h; ví dụ: 10m, 24h).";
         feedbackEl.className = "share-feedback err";
         return;
       }
@@ -520,9 +522,17 @@
       URL.revokeObjectURL(activePreviewObjectURL);
       activePreviewObjectURL = null;
     }
+    if (activePlainCopy) {
+      zeroUint8(activePlainCopy);
+      activePlainCopy = null;
+    }
   }
 
-  function renderShareOpenView(mount, autoURL) {
+  function ensureShareOpenView(mount) {
+    if (shareViewController && shareViewController.mount === mount && mount.childElementCount > 0) {
+      return shareViewController;
+    }
+
     clearSharePreview();
     mount.replaceChildren();
 
@@ -548,9 +558,6 @@
     urlInput.placeholder = "http://127.0.0.1:8080/s/<share_id>#k=<base64url_key>";
     urlInput.autocomplete = "off";
     urlInput.spellcheck = false;
-    if (autoURL) {
-      urlInput.value = autoURL;
-    }
 
     const btnOpen = el("button", "btn btn-primary", "Tải & Giải mã");
     btnOpen.type = "submit";
@@ -585,9 +592,6 @@
         return;
       }
 
-      currentShareViewURL = rawTarget;
-      lastOpenedShareKey = parsed.noteKeyB64Url;
-
       btnOpen.disabled = true;
       App.setBusy(true, "Đang tải bản mã & giải mã AES-256-GCM trên trình duyệt...");
       let plainBytes = null;
@@ -603,9 +607,10 @@
         const safeName = App.sanitizeFilename(res.filename, res.note_id);
         const mimeType = res.mime_type || "application/octet-stream";
 
-        // Copy bytes for download/preview before wiping original plainBytes buffer.
-        const outputCopy = new Uint8Array(plainBytes.length);
-        outputCopy.set(plainBytes);
+        // Copy bytes into tracked buffer so clearSharePreview() wipes it when switching or leaving.
+        activePlainCopy = new Uint8Array(plainBytes.length);
+        activePlainCopy.set(plainBytes);
+        const currentCopy = activePlainCopy;
 
         const metaCard = el("div", "share-result-card stack");
         const metaTop = el("div", "share-result-header");
@@ -619,14 +624,16 @@
           el(
             "p",
             "cell-sub mono",
-            `${App.formatBytes(outputCopy.byteLength)} · ${mimeType} · Lượt xem: ${viewsDesc} · Hết hạn: ${App.formatTime(res.expires_at)}`
+            `${App.formatBytes(currentCopy.byteLength)} · ${mimeType} · Lượt xem: ${viewsDesc} · Hết hạn: ${App.formatTime(res.expires_at)}`
           )
         );
 
         const btnDownload = el("button", "btn btn-primary", "Tải tệp gốc về máy");
         btnDownload.type = "button";
         btnDownload.addEventListener("click", () => {
-          App.triggerDownload(outputCopy, safeName, mimeType);
+          if (activePlainCopy === currentCopy) {
+            App.triggerDownload(currentCopy, safeName, mimeType);
+          }
         });
 
         metaTop.appendChild(infoDiv);
@@ -639,18 +646,18 @@
             mimeType === "application/json" ||
             safeName.toLowerCase().endsWith(".txt") ||
             safeName.toLowerCase().endsWith(".md")) &&
-          outputCopy.byteLength <= MAX_TEXT_PREVIEW_BYTES
+          currentCopy.byteLength <= MAX_TEXT_PREVIEW_BYTES
         ) {
           const previewWrap = el("div", "share-preview-wrap");
           previewWrap.appendChild(el("span", "cell-sub", "Xem trước nội dung văn bản:"));
           const pre = el("pre", "share-preview-text mono");
-          pre.textContent = new TextDecoder("utf-8", { fatal: false }).decode(outputCopy);
+          pre.textContent = new TextDecoder("utf-8", { fatal: false }).decode(currentCopy);
           previewWrap.appendChild(pre);
           metaCard.appendChild(previewWrap);
-        } else if (ALLOWED_IMAGE_MIME.has(mimeType) && outputCopy.byteLength <= MAX_IMAGE_PREVIEW_BYTES) {
+        } else if (ALLOWED_IMAGE_MIME.has(mimeType) && currentCopy.byteLength <= MAX_IMAGE_PREVIEW_BYTES) {
           const previewWrap = el("div", "share-preview-wrap");
           previewWrap.appendChild(el("span", "cell-sub", "Xem trước hình ảnh:"));
-          activePreviewObjectURL = URL.createObjectURL(new Blob([outputCopy], { type: mimeType }));
+          activePreviewObjectURL = URL.createObjectURL(new Blob([currentCopy], { type: mimeType }));
           const img = document.createElement("img");
           img.src = activePreviewObjectURL;
           img.alt = safeName;
@@ -666,6 +673,7 @@
         let bannerKind = "banner-err";
 
         if (err.status === 401) {
+          lastAutoOpenedURL = "";
           bannerKind = "banner-warn";
           msg =
             "Liên kết này yêu cầu đăng nhập (require_auth). Vui lòng đăng nhập bên dưới để tiếp tục mở mà vẫn giữ nguyên khóa #k=.";
@@ -675,6 +683,7 @@
           const btnLoginHere = el("button", "btn btn-xs btn-primary", "Đăng nhập ngay");
           btnLoginHere.type = "button";
           btnLoginHere.addEventListener("click", () => {
+            pendingAuthShareURL = rawTarget;
             // Preserve current /s/{id}#k=... in browser URL; switch to Auth view.
             const authView = document.getElementById("view-auth");
             const shareView = document.getElementById("view-share-open");
@@ -699,13 +708,14 @@
           } else {
             msg = "Liên kết chia sẻ đã hết hạn hiệu lực (410 Gone).";
           }
+        } else if (!err.status && (err.name === "OperationError" || /decrypt/i.test(err.message || ""))) {
+          msg = "Giải mã thất bại: khóa #k= không đúng hoặc bản mã đã bị thay đổi.";
         }
 
         statusBox.className = `banner ${bannerKind}`;
         statusBox.appendChild(el("span", null, msg));
       } finally {
         if (plainBytes) zeroUint8(plainBytes);
-        lastOpenedShareKey = "";
         btnOpen.disabled = false;
         App.setBusy(false);
       }
@@ -713,12 +723,12 @@
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
+      pendingAuthShareURL = "";
       executeOpen(urlInput.value);
     });
 
-    if (autoURL) {
-      executeOpen(autoURL);
-    }
+    shareViewController = { mount, urlInput, executeOpen };
+    return shareViewController;
   }
 
   // Register hooks into App (W-H1 & W-H2).
@@ -729,14 +739,34 @@
   Hooks.onOpenShareView = function (pathname, hash) {
     const mount = document.getElementById("share-open-mount");
     if (!mount) return;
-    let autoURL = "";
-    if (/^\/s\/[^/]+/.test(pathname || "") && hash && hash.includes("k=")) {
-      autoURL = window.location.origin + pathname + hash;
-    } else if (currentShareViewURL) {
-      autoURL = currentShareViewURL;
+    const ctrl = ensureShareOpenView(mount);
+
+    // One-shot retry after user logs in from a 401 require_auth prompt.
+    if (pendingAuthShareURL && API.loadSession()) {
+      const retryURL = pendingAuthShareURL;
+      pendingAuthShareURL = "";
+      ctrl.urlInput.value = retryURL;
+      if (/^\/s\/[^/]+/.test(pathname || "")) {
+        lastAutoOpenedURL = retryURL;
+      }
+      ctrl.executeOpen(retryURL);
+      return;
     }
-    renderShareOpenView(mount, autoURL);
+
+    // Auto-open direct /s/{share_id}#k=... route once; switching tabs later preserves DOM without re-fetching.
+    if (/^\/s\/[^/]+/.test(pathname || "") && hash && hash.includes("k=")) {
+      const directURL = window.location.origin + pathname + hash;
+      if (directURL !== lastAutoOpenedURL) {
+        lastAutoOpenedURL = directURL;
+        ctrl.urlInput.value = directURL;
+        ctrl.executeOpen(directURL);
+      } else if (!ctrl.urlInput.value) {
+        ctrl.urlInput.value = directURL;
+      }
+    }
   };
+
+  window.addEventListener("pagehide", clearSharePreview);
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && activeShareNote) {
