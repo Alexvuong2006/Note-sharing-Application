@@ -114,6 +114,11 @@
   let pwModalResolver = null;
 
   function requestPassword(description) {
+    if (pwModalResolver) {
+      const prev = pwModalResolver;
+      pwModalResolver = null;
+      prev(null);
+    }
     return new Promise((resolve) => {
       pwModalResolver = resolve;
       $("pw-modal-desc").textContent =
@@ -150,6 +155,11 @@
     $("btn-pw-cancel-x").addEventListener("click", () => closePasswordModal(null));
     $("password-modal").addEventListener("click", (e) => {
       if (e.target === $("password-modal")) closePasswordModal(null);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !$("password-modal").classList.contains("hidden")) {
+        closePasswordModal(null);
+      }
     });
   }
 
@@ -199,7 +209,20 @@
 
     const applyURL = async () => {
       try {
-        API.setServerURL(input.value);
+        const nextURL = API.setServerURL(input.value);
+        const sess = API.loadSession();
+        if (sess && sess.server_url) {
+          let sameOrigin = false;
+          try {
+            sameOrigin = new URL(nextURL).origin === new URL(sess.server_url).origin;
+          } catch (_) {
+            sameOrigin = false;
+          }
+          if (!sameOrigin) {
+            API.clearSession();
+            syncAuthUI();
+          }
+        }
         clearBanner();
         const ok = await checkServerHealth();
         if (ok) {
@@ -257,6 +280,9 @@
       $("view-auth").classList.toggle("hidden", showShareOpen);
       $("view-notes").classList.add("hidden");
       $("view-e2ee").classList.add("hidden");
+      if (showShareOpen && typeof Hooks.onOpenShareView === "function") {
+        Hooks.onOpenShareView(window.location.pathname, window.location.hash);
+      }
       return;
     }
 
@@ -268,7 +294,7 @@
       refreshNotes();
     } else if (tab === "e2ee" && typeof refreshInbox === "function") {
       refreshInbox();
-    } else if (tab === "share-open" && typeof Hooks.onOpenShareView === "function") {
+    } else if (showShareOpen && typeof Hooks.onOpenShareView === "function") {
       Hooks.onOpenShareView(window.location.pathname, window.location.hash);
     }
   }
@@ -289,9 +315,6 @@
 
     if (isPublicSharePath()) {
       setActiveTab("share-open");
-      if (typeof Hooks.onOpenShareView === "function") {
-        Hooks.onOpenShareView(window.location.pathname, window.location.hash);
-      }
     } else if (sess) {
       setActiveTab(state.activeTab === "share-open" ? "notes" : state.activeTab);
     } else {

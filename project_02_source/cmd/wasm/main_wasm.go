@@ -32,7 +32,14 @@ func jsErr(msg string) js.Value {
 }
 
 func bytesFromJS(v js.Value) []byte {
-	n := v.Get("byteLength").Int()
+	if v.IsUndefined() || v.IsNull() {
+		return nil
+	}
+	bl := v.Get("byteLength")
+	if bl.IsUndefined() || bl.IsNull() {
+		return nil
+	}
+	n := bl.Int()
 	buf := make([]byte, n)
 	js.CopyBytesToGo(buf, v)
 	return buf

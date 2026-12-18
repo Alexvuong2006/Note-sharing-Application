@@ -47,7 +47,10 @@ async function ensureWasmReady() {
       if (!self.__nsWasmReady) {
         throw new Error("Go WASM runtime did not become ready in time");
       }
-    })();
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
   }
   return initPromise;
 }
