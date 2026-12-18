@@ -700,8 +700,297 @@
     });
   }
 
-  // Placeholder populated in Commit 6 (W-M5)
-  let refreshInbox = async function () {};
+  // --- E2EE Send & Inbox (W-M5) ---
+  function computeExpiresAtRFC3339(durationStr) {
+    if (!durationStr) return "";
+    const match = /^(\d+)([mhd])$/.exec(durationStr);
+    if (!match) return "";
+    const amount = parseInt(match[1], 10);
+    const unitMs = match[2] === "m" ? 60 * 1000 : match[2] === "h" ? 3600 * 1000 : 86400 * 1000;
+    return new Date(Date.now() + amount * unitMs).toISOString();
+  }
+
+  function renderInboxTable() {
+    const tbody = $("inbox-tbody");
+    tbody.replaceChildren();
+
+    const badge = $("inbox-count-badge");
+    if (state.inbox.length > 0) {
+      badge.textContent = String(state.inbox.length);
+      badge.classList.remove("hidden");
+    } else {
+      badge.classList.add("hidden");
+    }
+
+    if (!state.inbox.length) {
+      const tr = document.createElement("tr");
+      tr.className = "empty-row";
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.textContent = "Hộp thư đến đang trống.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const item of state.inbox) {
+      const tr = document.createElement("tr");
+
+      const tdInfo = document.createElement("td");
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "cell-primary";
+      nameSpan.textContent = item.filename;
+      const fromSpan = document.createElement("span");
+      fromSpan.className = "cell-sub mono";
+      fromSpan.textContent = `Từ: ${item.sender_username}`;
+      tdInfo.appendChild(nameSpan);
+      tdInfo.appendChild(fromSpan);
+      tr.appendChild(tdInfo);
+
+      const tdSize = document.createElement("td");
+      tdSize.className = "col-num mono";
+      tdSize.textContent = formatBytes(item.size_bytes);
+      tr.appendChild(tdSize);
+
+      const tdExp = document.createElement("td");
+      tdExp.className = "mono";
+      tdExp.textContent = item.expires_at ? formatTime(item.expires_at) : "Không giới hạn";
+      tr.appendChild(tdExp);
+
+      const tdAct = document.createElement("td");
+      tdAct.className = "col-actions";
+      const grp = document.createElement("div");
+      grp.className = "action-group";
+
+      const btnRecv = document.createElement("button");
+      btnRecv.type = "button";
+      btnRecv.className = "btn btn-xs btn-primary";
+      btnRecv.textContent = "Giải mã";
+      btnRecv.addEventListener("click", () => handleReceiveInbox(item));
+
+      const btnDel = document.createElement("button");
+      btnDel.type = "button";
+      btnDel.className = "btn btn-xs btn-danger";
+      btnDel.textContent = "Xóa";
+      btnDel.addEventListener("click", () => handleDeleteInbox(item));
+
+      grp.appendChild(btnRecv);
+      grp.appendChild(btnDel);
+      tdAct.appendChild(grp);
+      tr.appendChild(tdAct);
+
+      tbody.appendChild(tr);
+    }
+  }
+
+  let refreshInbox = async function () {
+    const sess = API.loadSession();
+    if (!sess) return;
+    try {
+      const res = await API.listInbox();
+      state.inbox = Array.isArray(res && res.items) ? res.items : [];
+      renderInboxTable();
+    } catch (err) {
+      if (err.status === 401) {
+        API.clearSession();
+        syncAuthUI();
+        showBanner("Phiên JWT đã hết hạn. Vui lòng đăng nhập lại.", "warn");
+        return;
+      }
+      showBanner(`Không tải được hộp thư E2EE: ${err.message}`, "err");
+    }
+  };
+
+  async function handleReceiveInbox(item) {
+    const sess = API.loadSession();
+    if (!sess) return;
+
+    const password = await requestPassword(
+      `Nhập mật khẩu tài khoản "${sess.username}" để mở khóa riêng X25519 và giải mã "${item.filename}".`
+    );
+    if (!password) return;
+
+    const keepOnServer = Boolean($("e2ee-keep-checkbox").checked);
+    setBusy(true, "Đang mở khóa X25519 & giải mã gói tin E2EE...");
+    try {
+      let encPriv = sess.encrypted_private_key;
+      if (!encPriv) {
+        const me = await API.me();
+        encPriv = me && me.encrypted_private_key;
+        if (encPriv) {
+          sess.encrypted_private_key = encPriv;
+          API.saveSession(sess);
+        }
+      }
+      if (!encPriv) {
+        throw new Error("Tài khoản chưa có encrypted_private_key X25519 trên máy chủ.");
+      }
+
+      const [fullMsg, masterKey] = await Promise.all([
+        API.getInboxItem(item.message_id),
+        Crypto.deriveMasterKey(password, sess.kdf_salt),
+      ]);
+
+      const plain = await Crypto.decryptE2EE(masterKey, sess.username, encPriv, fullMsg);
+      try {
+        triggerDownload(plain, fullMsg.filename, fullMsg.mime_type);
+      } finally {
+        Crypto.zeroBytes(plain);
+      }
+
+      if (!keepOnServer) {
+        await API.deleteInboxItem(item.message_id);
+      }
+      await refreshInbox();
+      showBanner(
+        keepOnServer
+          ? `Đã giải mã tệp "${fullMsg.filename}" (vẫn giữ bản mã trên máy chủ).`
+          : `Đã giải mã tệp "${fullMsg.filename}" và tự động xóa khỏi hộp thư máy chủ.`,
+        "ok"
+      );
+    } catch (err) {
+      showBanner(`Giải mã E2EE thất bại: ${err.message}`, "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteInbox(item) {
+    if (!window.confirm(`Xóa gói tin E2EE "${item.filename}" từ "${item.sender_username}"?`)) {
+      return;
+    }
+    setBusy(true, "Đang xóa gói tin E2EE...");
+    try {
+      await API.deleteInboxItem(item.message_id);
+      await refreshInbox();
+    } catch (err) {
+      showBanner(`Xóa gói tin thất bại: ${err.message}`, "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function initE2EEUI() {
+    const setSource = (src) => {
+      state.e2eeSource = src;
+      const isFile = src === "file";
+      $("e2ee-src-file").classList.toggle("is-active", isFile);
+      $("e2ee-src-note").classList.toggle("is-active", !isFile);
+      $("e2ee-source-file-wrap").classList.toggle("hidden", !isFile);
+      $("e2ee-source-note-wrap").classList.toggle("hidden", isFile);
+      if (!isFile && !state.notes.length) {
+        refreshNotes();
+      }
+    };
+
+    $("e2ee-src-file").addEventListener("click", () => setSource("file"));
+    $("e2ee-src-note").addEventListener("click", () => setSource("note"));
+    $("btn-refresh-inbox").addEventListener("click", () => refreshInbox());
+
+    $("form-e2ee-send").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = $("e2ee-send-error");
+      errEl.classList.add("hidden");
+
+      const sess = API.loadSession();
+      if (!sess) return;
+
+      const recipient = $("e2ee-recipient").value.trim();
+      if (!recipient) {
+        errEl.textContent = "Vui lòng nhập tên đăng nhập người nhận.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+
+      const btn = $("btn-e2ee-send");
+      btn.disabled = true;
+      try {
+        let filename = "";
+        let mimeType = "application/octet-stream";
+        let sourceNoteID = "";
+        let plainBytes = null;
+
+        if (state.e2eeSource === "file") {
+          const fileInput = $("e2ee-file-input");
+          const file = fileInput.files && fileInput.files[0];
+          if (!file) {
+            throw new Error("Vui lòng chọn tệp cần gửi.");
+          }
+          if (file.size > MAX_FILE_BYTES) {
+            throw new Error("Tệp vượt quá giới hạn kích thước 14 MiB.");
+          }
+          filename = file.name;
+          mimeType = file.type || "application/octet-stream";
+          plainBytes = new Uint8Array(await file.arrayBuffer());
+        } else {
+          const noteID = $("e2ee-note-select").value;
+          if (!noteID) {
+            throw new Error("Vui lòng chọn một ghi chú từ kho cá nhân.");
+          }
+          const password = await requestPassword(
+            `Nhập mật khẩu tài khoản "${sess.username}" để giải mã ghi chú trước khi mã hóa E2EE cho "${recipient}".`
+          );
+          if (!password) {
+            return;
+          }
+          setBusy(true, "Đang mở khóa ghi chú gốc trong RAM...");
+          const [full, masterKey] = await Promise.all([
+            API.getNote(noteID),
+            Crypto.deriveMasterKey(password, sess.kdf_salt),
+          ]);
+          plainBytes = await Crypto.decryptNote(
+            masterKey,
+            full.note_id,
+            full.ciphertext,
+            full.nonce,
+            full.wrapped_key,
+            full.wrapped_key_nonce
+          );
+          filename = full.filename;
+          mimeType = full.mime_type || "application/octet-stream";
+          sourceNoteID = full.note_id;
+        }
+
+        let env;
+        try {
+          setBusy(true, `Đang tra cứu khóa X25519 của "${recipient}" & mã hóa E2EE...`);
+          const pubRes = await API.getUserPubKey(recipient);
+          env = await Crypto.encryptE2EE(pubRes.public_key, "", plainBytes);
+        } finally {
+          Crypto.zeroBytes(plainBytes);
+        }
+
+        const payload = {
+          message_id: env.message_id,
+          recipient_username: recipient,
+          filename,
+          mime_type: mimeType,
+          ephemeral_public_key: env.ephemeral_public_key,
+          encrypted_note_key: env.encrypted_note_key,
+          key_nonce: env.key_nonce,
+          ciphertext: env.ciphertext,
+          nonce: env.nonce,
+        };
+        if (sourceNoteID) payload.note_id = sourceNoteID;
+        const expiresAt = computeExpiresAtRFC3339($("e2ee-expire").value);
+        if (expiresAt) payload.expires_at = expiresAt;
+
+        setBusy(true, "Đang gửi gói tin E2EE tới hộp thư người nhận...");
+        const sent = await API.sendInbox(payload);
+        $("e2ee-file-input").value = "";
+        showBanner(
+          `Đã gửi E2EE "${filename}" tới "${sent.recipient_username}" (message_id: ${sent.message_id}).`,
+          "ok"
+        );
+      } catch (err) {
+        errEl.textContent = err.message || "Gửi E2EE thất bại.";
+        errEl.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        setBusy(false);
+      }
+    });
+  }
 
   function initNavigation() {
     for (const btn of document.querySelectorAll(".nav-tab")) {
@@ -731,6 +1020,7 @@
     initNavigation();
     initAuthForms();
     initNotesUI();
+    initE2EEUI();
     syncAuthUI();
     checkServerHealth();
     initWasm();
