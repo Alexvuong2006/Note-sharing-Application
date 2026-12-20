@@ -104,4 +104,21 @@ func TestWasmOpsE2EERoundTrip(t *testing.T) {
 	if !bytes.Equal(got, secret) {
 		t.Fatalf("E2EE plaintext mismatch: got %q, want %q", got, secret)
 	}
+
+	aliceReg, err := generateRegistrationMaterialWithParams("alice", "AliceStrongPass2026!", fastKDF())
+	if err != nil {
+		t.Fatalf("alice registration material: %v", err)
+	}
+	fpBob, err := KeyFingerprintB64(bobReg.PublicKey)
+	if err != nil || len(fpBob) != 39 {
+		t.Fatalf("KeyFingerprintB64 failed: %q (%v)", fpBob, err)
+	}
+	sn1, err := SafetyNumberB64(aliceReg.PublicKey, bobReg.PublicKey)
+	if err != nil {
+		t.Fatalf("SafetyNumberB64(alice,bob): %v", err)
+	}
+	sn2, err := SafetyNumberB64(bobReg.PublicKey, aliceReg.PublicKey)
+	if err != nil || sn1 != sn2 {
+		t.Fatalf("SafetyNumberB64 must be symmetric: %q vs %q (%v)", sn1, sn2, err)
+	}
 }

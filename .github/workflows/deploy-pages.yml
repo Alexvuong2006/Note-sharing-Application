@@ -36,13 +36,14 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: project_02_source/go.mod
+          cache-dependency-path: project_02_source/go.sum
 
       - name: Build Go WebAssembly (if cmd/wasm exists)
         working-directory: project_02_source
         run: |
           if [ -d "./cmd/wasm" ]; then
             mkdir -p web/wasm
-            GOOS=js GOARCH=wasm go build -o web/wasm/noteshare_crypto.wasm ./cmd/wasm
+            GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o web/wasm/noteshare_crypto.wasm ./cmd/wasm
             GOROOT_DIR="$(go env GOROOT)"
             if [ -f "$GOROOT_DIR/lib/wasm/wasm_exec.js" ]; then
               cp "$GOROOT_DIR/lib/wasm/wasm_exec.js" web/wasm/wasm_exec.js

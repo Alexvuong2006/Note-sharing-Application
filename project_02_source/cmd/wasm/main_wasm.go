@@ -182,6 +182,30 @@ func main() {
 		return jsOK(out)
 	}))
 
+	// nsKeyFingerprint(pubB64) -> { ok, data: "XXXX-XXXX-..." }
+	g.Set("nsKeyFingerprint", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return jsErr("nsKeyFingerprint requires (pubB64)")
+		}
+		fp, err := KeyFingerprintB64(args[0].String())
+		if err != nil {
+			return jsErr(err.Error())
+		}
+		return jsOK(fp)
+	}))
+
+	// nsSafetyNumber(pubAB64, pubBB64) -> { ok, data: "XXXX-XXXX-..." }
+	g.Set("nsSafetyNumber", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) < 2 {
+			return jsErr("nsSafetyNumber requires (pubAB64, pubBB64)")
+		}
+		sn, err := SafetyNumberB64(args[0].String(), args[1].String())
+		if err != nil {
+			return jsErr(err.Error())
+		}
+		return jsOK(sn)
+	}))
+
 	g.Set("__nsWasmReady", true)
 	select {}
 }

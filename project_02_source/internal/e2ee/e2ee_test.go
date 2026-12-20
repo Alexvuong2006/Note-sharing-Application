@@ -156,3 +156,52 @@ func TestE2EEEncryptDecryptAndTamperRejection(t *testing.T) {
 		t.Fatalf("expected ErrInvalidEnvelope for swapped message_id, got %v", err)
 	}
 }
+
+func TestKeyFingerprintAndSymmetricSafetyNumber(t *testing.T) {
+	alicePriv, err := GenerateIdentityKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateIdentityKeyPair Alice: %v", err)
+	}
+	bobPriv, err := GenerateIdentityKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateIdentityKeyPair Bob: %v", err)
+	}
+	alicePub := alicePriv.PublicKey().Bytes()
+	bobPub := bobPriv.PublicKey().Bytes()
+
+	fpAlice1, err := KeyFingerprint(alicePub)
+	if err != nil {
+		t.Fatalf("KeyFingerprint Alice: %v", err)
+	}
+	fpAlice2, err := KeyFingerprint(alicePub)
+	if err != nil || fpAlice1 != fpAlice2 {
+		t.Fatalf("KeyFingerprint must be deterministic: %q vs %q (%v)", fpAlice1, fpAlice2, err)
+	}
+	if len(fpAlice1) != 39 { // 8 groups of 4 hex chars + 7 hyphens
+		t.Fatalf("unexpected fingerprint length %d: %q", len(fpAlice1), fpAlice1)
+	}
+
+	fpBob, err := KeyFingerprint(bobPub)
+	if err != nil {
+		t.Fatalf("KeyFingerprint Bob: %v", err)
+	}
+	if fpAlice1 == fpBob {
+		t.Fatal("distinct public keys must have distinct fingerprints")
+	}
+
+	snAB, err := SafetyNumber(alicePub, bobPub)
+	if err != nil {
+		t.Fatalf("SafetyNumber(A,B): %v", err)
+	}
+	snBA, err := SafetyNumber(bobPub, alicePub)
+	if err != nil {
+		t.Fatalf("SafetyNumber(B,A): %v", err)
+	}
+	if snAB != snBA {
+		t.Fatalf("SafetyNumber must be symmetric: %q != %q", snAB, snBA)
+	}
+
+	if _, err := KeyFingerprint([]byte("short")); !errors.Is(err, ErrInvalidPublicKey) {
+		t.Fatalf("expected ErrInvalidPublicKey for invalid length, got %v", err)
+	}
+}

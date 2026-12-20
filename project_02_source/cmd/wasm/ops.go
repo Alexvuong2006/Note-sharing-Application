@@ -325,3 +325,14 @@ func DecryptE2EE(
 		Nonce:              nonce,
 	})
 }
+
+// KeyFingerprintB64 returns the deterministic 128-bit X25519 public key fingerprint
+// matching the Go CLI (e2ee.KeyFingerprintBase64).
+func KeyFingerprintB64(pubB64 string) (string, error) {
+	return e2ee.KeyFingerprintBase64(pubB64)
+}
+
+// SafetyNumberB64 returns the symmetric 128-bit mutual Safety Number for two X25519 public keys.
+func SafetyNumberB64(pubAB64, pubBB64 string) (string, error) {
+	return e2ee.SafetyNumberBase64(pubAB64, pubBB64)
+}

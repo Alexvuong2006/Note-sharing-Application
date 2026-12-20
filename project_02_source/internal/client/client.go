@@ -528,6 +528,45 @@ func (c *Client) fetchRecipientPublicKey(token, recipientUsername string) ([]byt
 	return pubRaw, nil
 }
 
+// GetKeyFingerprints returns the logged-in user's X25519 key fingerprint, and if peerUsername
+// is non-empty, also fetches the peer's public key to return peerFP and the symmetric Safety Number.
+func (c *Client) GetKeyFingerprints(peerUsername string) (username, ownFP, peerFP, safetyNumber string, err error) {
+	sess, err := LoadSession(c.ConfigDir)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	username = sess.Username
+	if strings.TrimSpace(sess.PublicKey) == "" {
+		return username, "", "", "", errors.New("client: session does not contain a registered X25519 public key")
+	}
+	ownPub, err := decodeBase64Flexible(sess.PublicKey)
+	if err != nil {
+		return username, "", "", "", fmt.Errorf("client: decode session public_key: %w", err)
+	}
+	ownFP, err = e2ee.KeyFingerprint(ownPub)
+	if err != nil {
+		return username, "", "", "", err
+	}
+
+	peerUsername = strings.TrimSpace(peerUsername)
+	if peerUsername == "" {
+		return username, ownFP, "", "", nil
+	}
+	peerPub, err := c.fetchRecipientPublicKey(sess.Token, peerUsername)
+	if err != nil {
+		return username, ownFP, "", "", err
+	}
+	peerFP, err = e2ee.KeyFingerprint(peerPub)
+	if err != nil {
+		return username, ownFP, "", "", err
+	}
+	safetyNumber, err = e2ee.SafetyNumber(ownPub, peerPub)
+	if err != nil {
+		return username, ownFP, peerFP, "", err
+	}
+	return username, ownFP, peerFP, safetyNumber, nil
+}
+
 // SendNoteE2EE downloads an existing note owned by the current user, decrypts it locally,
 // re-encrypts it for recipientUsername using ephemeral X25519 + HKDF-SHA256 + AES-256-GCM,
 // and posts it to POST /api/inbox. All session and note keys are wiped immediately after use.

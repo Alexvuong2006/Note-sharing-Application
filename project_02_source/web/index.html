@@ -175,13 +175,28 @@
           <button id="btn-refresh-inbox" type="button" class="btn btn-secondary">Làm mới hộp thư</button>
         </div>
 
+        <div class="panel fingerprint-bar" id="own-fingerprint-bar">
+          <div class="fingerprint-info">
+            <span class="cell-sub">Mã kiểm chứng khóa X25519 của bạn (Key Fingerprint — đối chiếu ngoài kênh để chống MITM):</span>
+            <code id="own-key-fingerprint" class="mono fingerprint-code">—</code>
+          </div>
+          <button id="btn-copy-own-fp" type="button" class="btn btn-xs btn-secondary">Sao chép</button>
+        </div>
+
         <div class="split-grid">
           <!-- E2EE Send Panel -->
           <form id="form-e2ee-send" class="panel stack" novalidate>
             <h3>Gửi ghi chú E2EE</h3>
             <div class="field">
               <label for="e2ee-recipient">Người nhận (username)</label>
-              <input id="e2ee-recipient" type="text" required placeholder="bob" autocomplete="off">
+              <div class="share-url-row">
+                <input id="e2ee-recipient" type="text" required placeholder="bob" autocomplete="off" class="share-url-input">
+                <button id="btn-e2ee-verify-key" type="button" class="btn btn-sm btn-secondary">Kiểm tra khóa</button>
+              </div>
+              <div id="e2ee-peer-fp-box" class="peer-fp-box hidden">
+                <div><span class="cell-sub">Key Fingerprint (<span id="e2ee-peer-fp-user" class="mono"></span>):</span> <code id="e2ee-peer-fp-val" class="mono fingerprint-code-sm"></code></div>
+                <div><span class="cell-sub">Safety Number chung (đối chiếu 2 chiều):</span> <code id="e2ee-safety-num-val" class="mono fingerprint-code-sm"></code></div>
+              </div>
             </div>
 
             <div class="segmented segmented-sm" role="tablist" aria-label="Nguồn dữ liệu gửi E2EE">

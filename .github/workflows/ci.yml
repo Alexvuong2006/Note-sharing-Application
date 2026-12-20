@@ -1,0 +1,58 @@
+name: CI (Build, Race Tests & JS Syntax)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: project_02_source/go.mod
+          cache-dependency-path: project_02_source/go.sum
+
+      - name: Go vet & build native binaries
+        working-directory: project_02_source
+        run: |
+          go vet ./...
+          go build -o /tmp/noteshare-server ./cmd/server
+          go build -o /tmp/noteshare-client ./cmd/client
+
+      - name: Go vet & build WebAssembly (-ldflags="-s -w")
+        working-directory: project_02_source
+        run: |
+          GOOS=js GOARCH=wasm go vet ./cmd/wasm
+          mkdir -p web/wasm
+          GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o web/wasm/noteshare_crypto.wasm ./cmd/wasm
+          ls -lh web/wasm/noteshare_crypto.wasm
+
+      - name: Run unit tests with race detector
+        working-directory: project_02_source
+        run: go test -race -count=1 ./...
+
+      - name: Run integration tests with race detector
+        working-directory: project_02_test
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Check Web UI JavaScript syntax
+        run: |
+          for f in project_02_source/web/js/*.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done

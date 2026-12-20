@@ -21,7 +21,7 @@ async function ensureWasmReady() {
 
       const go = new Go();
       let result;
-      const resp = await fetch(wasmBinUrl, { cache: "no-store" });
+      const resp = await fetch(wasmBinUrl, { cache: "default" });
       if (!resp.ok) {
         throw new Error(`Failed to fetch WASM binary (${resp.status}). Run scripts/build.ps1 first.`);
       }
@@ -170,6 +170,14 @@ self.onmessage = async (event) => {
         );
         data = plain.buffer;
         transfer.push(plain.buffer);
+        break;
+      }
+      case "keyFingerprint": {
+        data = unwrapResult(self.nsKeyFingerprint(payload.publicKey), false);
+        break;
+      }
+      case "safetyNumber": {
+        data = unwrapResult(self.nsSafetyNumber(payload.publicKeyA, payload.publicKeyB), false);
         break;
       }
       default:

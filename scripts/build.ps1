@@ -1,4 +1,4 @@
-# Script biên dịch Note-Sharing Application (Windows PowerShell)
+﻿# Script biên dịch Note-Sharing Application (Windows PowerShell)
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -31,7 +31,7 @@ try {
             $env:GOOS = "js"
             $env:GOARCH = "wasm"
             Write-Host "Dang bien dich WebAssembly (noteshare_crypto.wasm)..." -ForegroundColor Cyan
-            go build -o (Join-Path $WasmOutDir "noteshare_crypto.wasm") ./cmd/wasm
+            go build -ldflags="-s -w" -o (Join-Path $WasmOutDir "noteshare_crypto.wasm") ./cmd/wasm
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
             $env:GOOS = $prevGOOS

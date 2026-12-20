@@ -252,6 +252,9 @@
       state.wasmReady = true;
       pill.textContent = "WASM: sẵn sàng";
       pill.classList.add("is-ready");
+      if (typeof refreshOwnFingerprint === "function") {
+        refreshOwnFingerprint();
+      }
     } catch (err) {
       state.wasmReady = false;
       pill.textContent = "WASM: chưa sẵn sàng";
@@ -294,6 +297,9 @@
       refreshNotes();
     } else if (tab === "e2ee" && typeof refreshInbox === "function") {
       refreshInbox();
+      if (typeof refreshOwnFingerprint === "function") {
+        refreshOwnFingerprint();
+      }
     } else if (showShareOpen && typeof Hooks.onOpenShareView === "function") {
       Hooks.onOpenShareView(window.location.pathname, window.location.hash);
     }
@@ -311,6 +317,10 @@
       state.notes = [];
       state.inbox = [];
       $("inbox-count-badge").classList.add("hidden");
+      const ownFpEl = $("own-key-fingerprint");
+      if (ownFpEl) ownFpEl.textContent = "—";
+      const peerBox = $("e2ee-peer-fp-box");
+      if (peerBox) peerBox.classList.add("hidden");
     }
 
     if (isPublicSharePath()) {
@@ -893,6 +903,26 @@
     }
   }
 
+  let refreshOwnFingerprint = async function () {
+    const el = $("own-key-fingerprint");
+    if (!el) return;
+    const sess = API.loadSession();
+    if (!sess || !sess.public_key) {
+      el.textContent = "—";
+      return;
+    }
+    if (!state.wasmReady) {
+      el.textContent = "Đang chờ WASM...";
+      return;
+    }
+    try {
+      const fp = await Crypto.keyFingerprint(sess.public_key);
+      el.textContent = fp;
+    } catch (_) {
+      el.textContent = "Không khả dụng";
+    }
+  };
+
   function initE2EEUI() {
     const setSource = (src) => {
       state.e2eeSource = src;
@@ -909,6 +939,69 @@
     $("e2ee-src-file").addEventListener("click", () => setSource("file"));
     $("e2ee-src-note").addEventListener("click", () => setSource("note"));
     $("btn-refresh-inbox").addEventListener("click", () => refreshInbox());
+
+    const btnCopyFP = $("btn-copy-own-fp");
+    if (btnCopyFP) {
+      btnCopyFP.addEventListener("click", async () => {
+        const val = ($("own-key-fingerprint") && $("own-key-fingerprint").textContent) || "";
+        if (!val || val === "—" || val.startsWith("Đang")) return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(val);
+            btnCopyFP.textContent = "Đã chép!";
+            setTimeout(() => {
+              btnCopyFP.textContent = "Sao chép";
+            }, 1500);
+          }
+        } catch (_) {
+          showBanner("Hãy chọn thủ công chuỗi Key Fingerprint để sao chép.", "warn");
+        }
+      });
+    }
+
+    const recipientInput = $("e2ee-recipient");
+    if (recipientInput) {
+      recipientInput.addEventListener("input", () => {
+        const box = $("e2ee-peer-fp-box");
+        if (box) box.classList.add("hidden");
+      });
+    }
+
+    const btnVerifyPeer = $("btn-e2ee-verify-key");
+    if (btnVerifyPeer) {
+      btnVerifyPeer.addEventListener("click", async () => {
+        const errEl = $("e2ee-send-error");
+        errEl.classList.add("hidden");
+        const box = $("e2ee-peer-fp-box");
+        if (box) box.classList.add("hidden");
+
+        const sess = API.loadSession();
+        if (!sess) return;
+        const recipient = $("e2ee-recipient").value.trim();
+        if (!recipient) {
+          errEl.textContent = "Vui lòng nhập tên đăng nhập người nhận trước khi kiểm tra khóa.";
+          errEl.classList.remove("hidden");
+          return;
+        }
+        btnVerifyPeer.disabled = true;
+        try {
+          const pubRes = await API.getUserPubKey(recipient);
+          const peerFP = await Crypto.keyFingerprint(pubRes.public_key);
+          const safetyNum = sess.public_key
+            ? await Crypto.safetyNumber(sess.public_key, pubRes.public_key)
+            : "—";
+          $("e2ee-peer-fp-user").textContent = pubRes.username || recipient;
+          $("e2ee-peer-fp-val").textContent = peerFP;
+          $("e2ee-safety-num-val").textContent = safetyNum;
+          if (box) box.classList.remove("hidden");
+        } catch (err) {
+          errEl.textContent = `Không tra cứu được khóa công khai của "${recipient}": ${err.message}`;
+          errEl.classList.remove("hidden");
+        } finally {
+          btnVerifyPeer.disabled = false;
+        }
+      });
+    }
 
     $("form-e2ee-send").addEventListener("submit", async (e) => {
       e.preventDefault();

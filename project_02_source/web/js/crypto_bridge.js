@@ -153,6 +153,14 @@
       );
       return new Uint8Array(plainBuf);
     },
+
+    async keyFingerprint(publicKey) {
+      return callWorker("keyFingerprint", { publicKey });
+    },
+
+    async safetyNumber(publicKeyA, publicKeyB) {
+      return callWorker("safetyNumber", { publicKeyA, publicKeyB });
+    },
   };
 
   global.NoteShareCrypto = NoteShareCrypto;
