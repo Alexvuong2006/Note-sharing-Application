@@ -109,7 +109,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	res, err := s.authSvc.Login(auth.LoginInput{
 		Username: req.Username,
 		Password: req.Password,
-	}, clientIP(r))
+	}, clientIPWithTrustedProxies(r, s.trustedProxies))
 	if err != nil {
 		var rlErr *auth.RateLimitError
 		switch {

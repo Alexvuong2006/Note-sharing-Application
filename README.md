@@ -124,7 +124,7 @@ Giao diện Web chạy 100% mật mã phía trình duyệt (Go WASM trong Web Wo
   Sau khi chạy `.\scripts\build.ps1` và khởi động `server`, mở trực tiếp `http://127.0.0.1:8080/` (hoặc `http://<IP_LAN>:8080/` từ máy khác trong cùng mạng). Đường dẫn chia sẻ `/s/<share_id>#k=...` được Go Server tự động trả HTML mà **không trừ lượt xem**, sau đó trình duyệt giải mã cục bộ bằng `#k=`.
 - **Mô hình 2 – Tách Frontend (GitHub Pages) + Backend Go:**
   Mở https://alexvuong2006.github.io/Note-sharing-Application/, nhập địa chỉ Go Server vào ô **Server URL** ở thanh trên cùng và cấu hình `CORS_ALLOWED_ORIGINS=https://alexvuong2006.github.io` trên Go Server.
-  > **Lưu ý Mixed Content & Demo HTTPS nhanh:** Do GitHub Pages chạy HTTPS, trình duyệt sẽ chặn gọi trực tiếp `http://<IP_LAN>:8080` (ngoại trừ `localhost`/`127.0.0.1`). Khi cần kết nối từ GitHub Pages qua mạng khác (máy khác / 4G), có thể bật TLS (`TLS_CERT_FILE`/`TLS_KEY_FILE`) trên Go Server hoặc chạy nhanh Cloudflare Quick Tunnel (`cloudflared tunnel --url http://127.0.0.1:8080`) để có ngay URL `https://*.trycloudflare.com` hợp lệ; nếu demo HTTP thuần trong mạng nội bộ LAN thì dùng trực tiếp Mô hình 1 (`http://<IP_LAN>:8080/`).
+  > **Lưu ý Mixed Content & Demo HTTPS nhanh:** Do GitHub Pages chạy HTTPS, trình duyệt sẽ chặn gọi trực tiếp `http://<IP_LAN>:8080` (ngoại trừ `localhost`/`127.0.0.1`). Khi cần kết nối từ GitHub Pages qua mạng khác (máy khác / 4G), có thể bật TLS (`TLS_CERT_FILE`/`TLS_KEY_FILE`) trên Go Server hoặc chạy nhanh Cloudflare Quick Tunnel (`cloudflared tunnel --url http://127.0.0.1:8080`) kèm đặt `TRUSTED_PROXIES=127.0.0.1,::1` (để rate-limit đọc đúng `CF-Connecting-IP` của từng máy khách thay vì dùng chung `127.0.0.1`) để có ngay URL `https://*.trycloudflare.com` hợp lệ; nếu demo HTTP thuần trong mạng nội bộ LAN thì dùng trực tiếp Mô hình 1 (`http://<IP_LAN>:8080/`).
 
 ### 4. Sử dụng Client CLI
 
@@ -161,7 +161,7 @@ Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8
 
 ### 5. Chạy kiểm thử và benchmark
 
-**Chạy toàn bộ unit test (26) & integration test (17):**
+**Chạy toàn bộ unit test (29) & integration test (17):**
 ```powershell
 # Windows (PowerShell)
 .\project_02_test\run_tests.ps1

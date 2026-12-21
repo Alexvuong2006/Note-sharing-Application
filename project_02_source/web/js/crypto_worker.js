@@ -11,8 +11,9 @@ async function ensureWasmReady() {
   }
   if (!initPromise) {
     initPromise = (async () => {
-      const wasmExecUrl = new URL("../wasm/wasm_exec.js", self.location.href).href;
-      const wasmBinUrl = new URL("../wasm/noteshare_crypto.wasm", self.location.href).href;
+      const assetVer = new URL(self.location.href).searchParams.get("v") || "20261221";
+      const wasmExecUrl = new URL(`../wasm/wasm_exec.js?v=${encodeURIComponent(assetVer)}`, self.location.href).href;
+      const wasmBinUrl = new URL(`../wasm/noteshare_crypto.wasm?v=${encodeURIComponent(assetVer)}`, self.location.href).href;
 
       importScripts(wasmExecUrl);
       if (typeof Go !== "function") {
@@ -170,6 +171,18 @@ self.onmessage = async (event) => {
         );
         data = plain.buffer;
         transfer.push(plain.buffer);
+        break;
+      }
+      case "verifyOwnPublicKey": {
+        data = unwrapResult(
+          self.nsVerifyOwnPublicKey(
+            payload.masterKey,
+            payload.username,
+            payload.encryptedPrivateKey,
+            payload.serverPublicKey || ""
+          ),
+          true
+        );
         break;
       }
       case "keyFingerprint": {

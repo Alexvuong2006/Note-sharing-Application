@@ -121,4 +121,16 @@ func TestWasmOpsE2EERoundTrip(t *testing.T) {
 	if err != nil || sn1 != sn2 {
 		t.Fatalf("SafetyNumberB64 must be symmetric: %q vs %q (%v)", sn1, sn2, err)
 	}
+
+	// VerifyOwnPublicKey succeeds with real public key and rejects a server-forged key (MITM).
+	verified, err := VerifyOwnPublicKey(bobMK, "bob", bobReg.EncryptedPrivateKey, bobReg.PublicKey)
+	if err != nil {
+		t.Fatalf("VerifyOwnPublicKey valid: %v", err)
+	}
+	if verified.PublicKey != bobReg.PublicKey || verified.Fingerprint != fpBob {
+		t.Fatalf("VerifyOwnPublicKey mismatch: got %+v", verified)
+	}
+	if _, err := VerifyOwnPublicKey(bobMK, "bob", bobReg.EncryptedPrivateKey, aliceReg.PublicKey); err == nil {
+		t.Fatal("VerifyOwnPublicKey must reject mismatched server public key (MITM)")
+	}
 }

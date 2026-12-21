@@ -182,6 +182,18 @@ func main() {
 		return jsOK(out)
 	}))
 
+	// nsVerifyOwnPublicKey(masterKeyB64, username, sealedPrivB64, serverPubB64) -> { ok, data: JSON }
+	g.Set("nsVerifyOwnPublicKey", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) < 4 {
+			return jsErr("nsVerifyOwnPublicKey requires (masterKeyB64, username, sealedPrivB64, serverPubB64)")
+		}
+		res, err := VerifyOwnPublicKey(args[0].String(), args[1].String(), args[2].String(), args[3].String())
+		if err != nil {
+			return jsErr(err.Error())
+		}
+		return jsJSONResult(res)
+	}))
+
 	// nsKeyFingerprint(pubB64) -> { ok, data: "XXXX-XXXX-..." }
 	g.Set("nsKeyFingerprint", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) < 1 {

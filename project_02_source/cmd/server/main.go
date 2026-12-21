@@ -24,6 +24,7 @@ func main() {
 	tlsCert := strings.TrimSpace(os.Getenv("TLS_CERT_FILE"))
 	tlsKey := strings.TrimSpace(os.Getenv("TLS_KEY_FILE"))
 	corsOrigins := serverapp.ParseCORSOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	trustedProxies := serverapp.ParseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
 	webDir := resolveWebDir(strings.TrimSpace(os.Getenv("WEB_DIR")))
 
 	if pepper == "" {
@@ -49,6 +50,7 @@ func main() {
 		ShareHMACSecret:      strings.TrimSpace(os.Getenv("SHARE_HMAC_SECRET")),
 		ShareCleanupInterval: time.Minute,
 		CORSAllowedOrigins:   corsOrigins,
+		TrustedProxies:       trustedProxies,
 		WebDir:               webDir,
 	})
 	if err != nil {
@@ -59,6 +61,9 @@ func main() {
 	}
 	if len(corsOrigins) > 0 {
 		log.Printf("CORS enabled for origins: %s", strings.Join(corsOrigins, ", "))
+	}
+	if len(trustedProxies) > 0 {
+		log.Printf("Trusted reverse proxies enabled: %s", strings.Join(trustedProxies, ", "))
 	}
 	defer func() {
 		if err := app.Close(); err != nil {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 )
 
@@ -63,10 +64,88 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any)
 	return nil
 }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
+// ParseTrustedProxies parses a comma-separated list of IP addresses or CIDR ranges
+// (e.g. "127.0.0.1,::1,10.0.0.0/8") allowed to supply forwarded client IP headers.
+func ParseTrustedProxies(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		v := strings.TrimSpace(item)
+		if v != "" {
+			out = append(out, v)
+		}
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return out
+}
+
+func compileTrustedProxies(entries []string) []netip.Prefix {
+	var prefixes []netip.Prefix
+	for _, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if p, err := netip.ParsePrefix(entry); err == nil {
+				prefixes = append(prefixes, p)
+			}
+			continue
+		}
+		if addr, err := netip.ParseAddr(entry); err == nil {
+			addr = addr.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return prefixes
+}
+
+func isTrustedProxy(remoteHost string, trusted []netip.Prefix) bool {
+	if len(trusted) == 0 {
+		return false
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(remoteHost))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range trusted {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func clientIP(r *http.Request) string {
+	return clientIPWithTrustedProxies(r, nil)
+}
+
+func clientIPWithTrustedProxies(r *http.Request, trusted []netip.Prefix) string {
+	remoteHost := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(remoteHost); err == nil && host != "" {
+		remoteHost = host
+	}
+	if !isTrustedProxy(remoteHost, trusted) {
+		return remoteHost
+	}
+
+	// Only trust forwarded client IP headers when the direct peer is an explicitly trusted proxy
+	// (e.g. local cloudflared tunnel on 127.0.0.1 / ::1).
+	if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+		if addr, err := netip.ParseAddr(cfIP); err == nil {
+			return addr.Unmap().String()
+		}
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		for _, part := range strings.Split(xff, ",") {
+			if addr, err := netip.ParseAddr(strings.TrimSpace(part)); err == nil {
+				return addr.Unmap().String()
+			}
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if addr, err := netip.ParseAddr(xri); err == nil {
+			return addr.Unmap().String()
+		}
+	}
+	return remoteHost
 }

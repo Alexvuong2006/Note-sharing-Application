@@ -13,4 +13,4 @@
 ## A.3. Tự động hóa CI/CD, Kiểm thử & Triển khai
 - GitHub Actions CI (`.github/workflows/ci.yml`): chạy `go vet` (native & WASM), `go test -race -count=1 ./...`, build WASM rút gọn và `node --check` cho cả 5 tệp JavaScript trên mọi push/PR vào `main`.
 - GitHub Pages (`.github/workflows/deploy-pages.yml`): xuất bản tự động giao diện Web tĩnh, kết nối tới máy chủ Go qua CORS an toàn hoặc đường hầm HTTPS (Cloudflare Tunnel).
-- Tổng kết kiểm thử tự động: **26 unit tests + 17 integration tests = 43/43 PASS (100%)**, kèm xác minh đóng gói sạch (`scripts/verify_package.ps1`).
+- Tổng kết kiểm thử tự động: **29 unit tests + 17 integration tests = 46/46 PASS (100%)**, kèm xác minh đóng gói sạch (`scripts/verify_package.ps1`).

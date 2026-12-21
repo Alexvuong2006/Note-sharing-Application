@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -56,18 +57,44 @@ func (u *WebUI) ServeIndex(baseHref string) http.HandlerFunc {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", webContentSecurityPolicy)
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Add("Vary", "Accept-Encoding")
+		if acceptsGzip(r) {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusOK)
+			gz := gzip.NewWriter(w)
+			_, _ = gz.Write(raw)
+			_ = gz.Close()
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(raw)
 	}
 }
 
 func acceptsGzip(r *http.Request) bool {
-	if r.Header.Get("Range") != "" {
+	if r.Method != http.MethodGet || r.Header.Get("Range") != "" {
 		return false
 	}
 	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		enc := strings.TrimSpace(strings.Split(part, ";")[0])
-		if strings.EqualFold(enc, "gzip") {
+		segments := strings.Split(part, ";")
+		enc := strings.TrimSpace(segments[0])
+		if !strings.EqualFold(enc, "gzip") {
+			continue
+		}
+		q := 1.0
+		valid := true
+		for _, param := range segments[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
+				parsed, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64)
+				if err != nil || parsed < 0 || parsed > 1 {
+					valid = false
+					break
+				}
+				q = parsed
+			}
+		}
+		if valid && q > 0 {
 			return true
 		}
 	}
@@ -126,15 +153,15 @@ func (u *WebUI) RegisterRoutes(mux *http.ServeMux) {
 		switch strings.ToLower(path.Ext(cleanPath)) {
 		case ".wasm":
 			w.Header().Set("Content-Type", "application/wasm")
-			w.Header().Set("Cache-Control", "public, max-age=300")
+			w.Header().Set("Cache-Control", "public, no-cache")
 			compressible = true
 		case ".js", ".mjs":
 			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-			w.Header().Set("Cache-Control", "public, max-age=300")
+			w.Header().Set("Cache-Control", "public, no-cache")
 			compressible = true
 		case ".css":
 			w.Header().Set("Content-Type", "text/css; charset=utf-8")
-			w.Header().Set("Cache-Control", "public, max-age=300")
+			w.Header().Set("Cache-Control", "public, no-cache")
 			compressible = true
 		}
 		if compressible {

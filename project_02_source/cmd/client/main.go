@@ -241,11 +241,12 @@ func runSend(defaultServer, defaultConfigDir string, args []string) error {
 	password := fs.String("p", "", "account password (required when sending an uploaded note_id)")
 	isFile := fs.Bool("file", false, "treat argument as a local file path instead of a note_id")
 	expireStr := fs.String("expire", "", "optional expiration duration (e.g. 1h, 24h)")
+	expectFP := fs.String("expect-fingerprint", "", "optional recipient X25519 key fingerprint to enforce before encrypting")
 	if err := fs.Parse(reorderArgs(args, map[string]bool{"file": true})); err != nil {
 		return err
 	}
 	if *recipient == "" || fs.NArg() < 1 {
-		return fmt.Errorf("usage: client send --to <username> [-p <password>] [--file] [--expire 24h] <note_id|file_path>")
+		return fmt.Errorf("usage: client send --to <username> [-p <password>] [--file] [--expire 24h] [--expect-fingerprint <fp>] <note_id|file_path>")
 	}
 
 	var ttl time.Duration
@@ -263,13 +264,13 @@ func runSend(defaultServer, defaultConfigDir string, args []string) error {
 		err  error
 	)
 	if *isFile {
-		meta, err = c.SendFileE2EE(fs.Arg(0), *recipient, ttl)
+		meta, err = c.SendFileE2EEWithExpectedFingerprint(fs.Arg(0), *recipient, ttl, *expectFP)
 	} else {
 		pw, pwErr := resolvePassword(*password)
 		if pwErr != nil {
 			return pwErr
 		}
-		meta, err = c.SendNoteE2EE(fs.Arg(0), *recipient, pw, ttl)
+		meta, err = c.SendNoteE2EEWithExpectedFingerprint(fs.Arg(0), *recipient, pw, ttl, *expectFP)
 	}
 	if err != nil {
 		return err
@@ -476,6 +477,7 @@ func runFingerprint(defaultServer, defaultConfigDir string, args []string) error
 	if peer != "" {
 		fmt.Printf("Peer X25519 fingerprint (%s): %s\n", peer, peerFP)
 		fmt.Printf("Mutual Safety Number (%s <-> %s): %s\n", user, peer, safetyNum)
+		fmt.Printf("Pinned %s's key locally; subsequent sends will reject any key change.\n", peer)
 	}
 	return nil
 }
