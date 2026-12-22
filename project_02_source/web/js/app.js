@@ -23,6 +23,8 @@
     selectedUploadFile: null,
     e2eeSource: "file",
     wasmReady: false,
+    ownFingerprint: "",
+    verifiedPeerKeys: new Map(),
   };
 
   function $(id) {
@@ -252,6 +254,9 @@
       state.wasmReady = true;
       pill.textContent = "WASM: sẵn sàng";
       pill.classList.add("is-ready");
+      if (typeof refreshOwnFingerprint === "function") {
+        refreshOwnFingerprint();
+      }
     } catch (err) {
       state.wasmReady = false;
       pill.textContent = "WASM: chưa sẵn sàng";
@@ -294,6 +299,9 @@
       refreshNotes();
     } else if (tab === "e2ee" && typeof refreshInbox === "function") {
       refreshInbox();
+      if (typeof refreshOwnFingerprint === "function") {
+        refreshOwnFingerprint();
+      }
     } else if (showShareOpen && typeof Hooks.onOpenShareView === "function") {
       Hooks.onOpenShareView(window.location.pathname, window.location.hash);
     }
@@ -310,7 +318,13 @@
       badge.classList.add("hidden");
       state.notes = [];
       state.inbox = [];
+      state.ownFingerprint = "";
+      state.verifiedPeerKeys.clear();
       $("inbox-count-badge").classList.add("hidden");
+      const ownFpEl = $("own-key-fingerprint");
+      if (ownFpEl) ownFpEl.textContent = "—";
+      const peerBox = $("e2ee-peer-fp-box");
+      if (peerBox) peerBox.classList.add("hidden");
     }
 
     if (isPublicSharePath()) {
@@ -357,6 +371,20 @@
       setBusy(true, "Đang xác thực đăng nhập...");
       try {
         const res = await API.login(username, password);
+        let verifiedPubKey = res.user.public_key || "";
+        let verifiedFP = "";
+        if (res.user.encrypted_private_key) {
+          setBusy(true, "Đang mở khóa riêng X25519 & xác minh khóa công khai...");
+          const masterKey = await Crypto.deriveMasterKey(password, res.user.kdf_salt);
+          const verified = await Crypto.verifyOwnPublicKey(
+            masterKey,
+            res.user.username,
+            res.user.encrypted_private_key,
+            res.user.public_key || ""
+          );
+          verifiedPubKey = verified.public_key;
+          verifiedFP = verified.fingerprint;
+        }
         API.saveSession({
           server_url: API.getServerURL(),
           token: res.token,
@@ -364,9 +392,12 @@
           user_id: res.user.user_id,
           username: res.user.username,
           kdf_salt: res.user.kdf_salt,
-          public_key: res.user.public_key || "",
+          public_key: verifiedPubKey,
+          verified_fingerprint: verifiedFP,
           encrypted_private_key: res.user.encrypted_private_key || "",
         });
+        state.ownFingerprint = verifiedFP;
+        state.verifiedPeerKeys.clear();
         $("login-password").value = "";
         clearBanner();
         syncAuthUI();
@@ -413,13 +444,16 @@
       setBusy(true, "Đang dẫn xuất Argon2id & sinh cặp khóa X25519...");
       try {
         const material = await Crypto.generateRegistrationMaterial(username, password);
-        await API.register({
+        const regRes = await API.register({
           username,
           password,
           kdf_salt: material.kdf_salt,
           public_key: material.public_key,
           encrypted_private_key: material.encrypted_private_key,
         });
+        if (regRes && regRes.public_key && regRes.public_key !== material.public_key) {
+          throw new Error("Cảnh báo MITM: máy chủ trả về public_key khác với khóa vừa sinh trên trình duyệt.");
+        }
         $("reg-password").value = "";
         $("reg-password-confirm").value = "";
         setAuthMode("login");
@@ -893,6 +927,25 @@
     }
   }
 
+  let refreshOwnFingerprint = async function () {
+    const el = $("own-key-fingerprint");
+    if (!el) return;
+    const sess = API.loadSession();
+    if (!sess) {
+      state.ownFingerprint = "";
+      el.textContent = "—";
+      return;
+    }
+    // Only display fingerprint cryptographically derived from the user's decrypted private key at login.
+    if (sess.verified_fingerprint) {
+      state.ownFingerprint = sess.verified_fingerprint;
+      el.textContent = sess.verified_fingerprint;
+      return;
+    }
+    state.ownFingerprint = "";
+    el.textContent = "Chưa xác minh từ khóa riêng (vui lòng đăng nhập lại)";
+  };
+
   function initE2EEUI() {
     const setSource = (src) => {
       state.e2eeSource = src;
@@ -909,6 +962,90 @@
     $("e2ee-src-file").addEventListener("click", () => setSource("file"));
     $("e2ee-src-note").addEventListener("click", () => setSource("note"));
     $("btn-refresh-inbox").addEventListener("click", () => refreshInbox());
+
+    const btnCopyFP = $("btn-copy-own-fp");
+    if (btnCopyFP) {
+      btnCopyFP.addEventListener("click", async () => {
+        const val = state.ownFingerprint;
+        if (!val) return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(val);
+            btnCopyFP.textContent = "Đã chép!";
+            setTimeout(() => {
+              btnCopyFP.textContent = "Sao chép";
+            }, 1500);
+          }
+        } catch (_) {
+          showBanner("Hãy chọn thủ công chuỗi Key Fingerprint để sao chép.", "warn");
+        }
+      });
+    }
+
+    const recipientInput = $("e2ee-recipient");
+    if (recipientInput) {
+      recipientInput.addEventListener("input", () => {
+        const box = $("e2ee-peer-fp-box");
+        if (box) box.classList.add("hidden");
+      });
+    }
+
+    const btnVerifyPeer = $("btn-e2ee-verify-key");
+    if (btnVerifyPeer) {
+      btnVerifyPeer.addEventListener("click", async () => {
+        const errEl = $("e2ee-send-error");
+        errEl.classList.add("hidden");
+        const box = $("e2ee-peer-fp-box");
+        if (box) box.classList.add("hidden");
+
+        const sess = API.loadSession();
+        if (!sess) return;
+        const recipient = $("e2ee-recipient").value.trim();
+        if (!recipient) {
+          errEl.textContent = "Vui lòng nhập tên đăng nhập người nhận trước khi kiểm tra khóa.";
+          errEl.classList.remove("hidden");
+          return;
+        }
+        btnVerifyPeer.disabled = true;
+        try {
+          const pubRes = await API.getUserPubKey(recipient);
+          const peerFP = await Crypto.keyFingerprint(pubRes.public_key);
+          const safetyNum =
+            sess.verified_fingerprint && sess.public_key
+              ? await Crypto.safetyNumber(sess.public_key, pubRes.public_key)
+              : "Chưa xác minh khóa cá nhân (đăng nhập lại)";
+          const normRecipient = recipient.toLowerCase();
+          const existingPin = state.verifiedPeerKeys.get(normRecipient);
+          if (existingPin && existingPin.public_key !== pubRes.public_key) {
+            const warnMsg =
+              `CẢNH BÁO KEY CHANGED cho "${pubRes.username || recipient}"!\n` +
+              `Khóa đã ghim trước đó: ${existingPin.fingerprint}\n` +
+              `Khóa mới từ máy chủ:   ${peerFP}\n\n` +
+              `Chỉ chấp nhận ghi đè nếu bạn đã đối chiếu ngoài kênh rằng người nhận thực sự đổi khóa. Chấp nhận khóa mới?`;
+            if (!window.confirm(warnMsg)) {
+              errEl.textContent = `CẢNH BÁO MITM (KEY CHANGED): Giữ nguyên khóa đã ghim (${existingPin.fingerprint}) và từ chối khóa mới (${peerFP}).`;
+              errEl.classList.remove("hidden");
+              return;
+            }
+          }
+          state.verifiedPeerKeys.set(normRecipient, {
+            username: pubRes.username || recipient,
+            public_key: pubRes.public_key,
+            fingerprint: peerFP,
+            safety_number: safetyNum,
+          });
+          $("e2ee-peer-fp-user").textContent = pubRes.username || recipient;
+          $("e2ee-peer-fp-val").textContent = peerFP;
+          $("e2ee-safety-num-val").textContent = safetyNum;
+          if (box) box.classList.remove("hidden");
+        } catch (err) {
+          errEl.textContent = `Không tra cứu được khóa công khai của "${recipient}": ${err.message}`;
+          errEl.classList.remove("hidden");
+        } finally {
+          btnVerifyPeer.disabled = false;
+        }
+      });
+    }
 
     $("form-e2ee-send").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -978,7 +1115,14 @@
         try {
           setBusy(true, `Đang tra cứu khóa X25519 của "${recipient}" & mã hóa E2EE...`);
           const pubRes = await API.getUserPubKey(recipient);
-          env = await Crypto.encryptE2EE(pubRes.public_key, "", plainBytes);
+          const pinned = state.verifiedPeerKeys.get(recipient.toLowerCase());
+          if (pinned && pubRes.public_key !== pinned.public_key) {
+            throw new Error(
+              `CẢNH BÁO MITM: Khóa công khai của "${recipient}" từ máy chủ đã thay đổi so với khóa đã kiểm tra (${pinned.fingerprint}). Đã hủy gửi để bảo vệ dữ liệu!`
+            );
+          }
+          const targetPubKey = pinned ? pinned.public_key : pubRes.public_key;
+          env = await Crypto.encryptE2EE(targetPubKey, "", plainBytes);
         } finally {
           Crypto.zeroBytes(plainBytes);
         }

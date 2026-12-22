@@ -36,12 +36,18 @@ type Config struct {
 	ShareHMACSecret      string             // optional; derived from JWTSecret when empty
 	ShareCleanupInterval time.Duration      // > 0 starts background cleanup goroutine
 	CORSAllowedOrigins   []string           // optional allowlist of cross-origin frontend URLs (e.g. GitHub Pages)
+	TrustedProxies       []string           // optional trusted reverse-proxy IPs/CIDRs (e.g. 127.0.0.1 for cloudflared)
 	WebDir               string             // optional path to static Web UI directory containing index.html
 }
 
 // ParseCORSOrigins splits a comma-separated CORS_ALLOWED_ORIGINS value into normalized origins.
 func ParseCORSOrigins(raw string) []string {
 	return api.ParseCORSOrigins(raw)
+}
+
+// ParseTrustedProxies splits a comma-separated TRUSTED_PROXIES value into IP/CIDR strings.
+func ParseTrustedProxies(raw string) []string {
+	return api.ParseTrustedProxies(raw)
 }
 
 // App bundles initialized storage, authentication service, and HTTP handler.
@@ -122,6 +128,7 @@ func New(cfg Config) (*App, error) {
 
 	srv := api.NewServerWithOptions(store, authSvc, shareReg, api.ServerOptions{
 		CORSAllowedOrigins: cfg.CORSAllowedOrigins,
+		TrustedProxies:     cfg.TrustedProxies,
 		WebUI:              webUI,
 	})
 

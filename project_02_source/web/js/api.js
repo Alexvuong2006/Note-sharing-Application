@@ -59,6 +59,7 @@
       username: sess.username || "",
       kdf_salt: sess.kdf_salt || "",
       public_key: sess.public_key || "",
+      verified_fingerprint: sess.verified_fingerprint || "",
       encrypted_private_key: sess.encrypted_private_key || "",
     };
     sessionStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(safe));

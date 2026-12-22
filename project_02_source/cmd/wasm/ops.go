@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -324,4 +325,57 @@ func DecryptE2EE(
 		Ciphertext:         ciphertext,
 		Nonce:              nonce,
 	})
+}
+
+// VerifiedOwnKeyResult holds the user's X25519 public key and fingerprint
+// derived directly from their decrypted private key (never blindly trusting server).
+type VerifiedOwnKeyResult struct {
+	PublicKey   string `json:"public_key"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// VerifyOwnPublicKey decrypts the user's sealed X25519 private key under masterKeyB64,
+// derives the true public key locally, checks it matches serverPubB64 (if provided),
+// and returns the verified public key + 128-bit fingerprint.
+func VerifyOwnPublicKey(masterKeyB64, username, sealedPrivB64, serverPubB64 string) (VerifiedOwnKeyResult, error) {
+	masterKey, err := decodeBase64Flexible(masterKeyB64)
+	if err != nil {
+		return VerifiedOwnKeyResult{}, fmt.Errorf("invalid master_key: %w", err)
+	}
+	defer appcrypto.ZeroBytes(masterKey)
+
+	sealedPriv, err := decodeBase64Flexible(sealedPrivB64)
+	if err != nil {
+		return VerifiedOwnKeyResult{}, fmt.Errorf("invalid encrypted_private_key: %w", err)
+	}
+	privKey, err := e2ee.OpenPrivateKey(masterKey, sealedPriv, username)
+	if err != nil {
+		return VerifiedOwnKeyResult{}, fmt.Errorf("unlock private key failed: %w", err)
+	}
+	derivedPub := privKey.PublicKey().Bytes()
+	if strings.TrimSpace(serverPubB64) != "" {
+		serverPub, err := decodeBase64Flexible(serverPubB64)
+		if err != nil || subtle.ConstantTimeCompare(derivedPub, serverPub) != 1 {
+			return VerifiedOwnKeyResult{}, errors.New("MITM warning: server public_key does not match decrypted X25519 private key")
+		}
+	}
+	fp, err := e2ee.KeyFingerprint(derivedPub)
+	if err != nil {
+		return VerifiedOwnKeyResult{}, err
+	}
+	return VerifiedOwnKeyResult{
+		PublicKey:   base64.RawURLEncoding.EncodeToString(derivedPub),
+		Fingerprint: fp,
+	}, nil
+}
+
+// KeyFingerprintB64 returns the deterministic 128-bit X25519 public key fingerprint
+// matching the Go CLI (e2ee.KeyFingerprintBase64).
+func KeyFingerprintB64(pubB64 string) (string, error) {
+	return e2ee.KeyFingerprintBase64(pubB64)
+}
+
+// SafetyNumberB64 returns the symmetric 128-bit mutual Safety Number for two X25519 public keys.
+func SafetyNumberB64(pubAB64, pubBB64 string) (string, error) {
+	return e2ee.SafetyNumberBase64(pubAB64, pubBB64)
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/netip"
 
 	"noteshare/internal/auth"
 	"noteshare/internal/storage"
@@ -13,17 +14,19 @@ type ShareRegistrar interface {
 	RegisterRoutes(mux *http.ServeMux, store storage.Store, requireAuth, optionalAuth func(http.Handler) http.Handler)
 }
 
-// ServerOptions configures optional HTTP features such as CORS and static Web UI serving.
+// ServerOptions configures optional HTTP features such as CORS, trusted proxies, and static Web UI serving.
 type ServerOptions struct {
 	CORSAllowedOrigins []string
+	TrustedProxies     []string
 	WebUI              *WebUI
 }
 
 // Server holds HTTP route handlers and dependencies.
 type Server struct {
-	store   storage.Store
-	authSvc *auth.Service
-	handler http.Handler
+	store          storage.Store
+	authSvc        *auth.Service
+	trustedProxies []netip.Prefix
+	handler        http.Handler
 }
 
 // NewServer constructs the HTTP router with default options (backwards-compatible).
@@ -35,8 +38,9 @@ func NewServer(store storage.Store, authSvc *auth.Service, shareReg ShareRegistr
 // optional CORS middleware, and optional static Web UI routes.
 func NewServerWithOptions(store storage.Store, authSvc *auth.Service, shareReg ShareRegistrar, opts ServerOptions) *Server {
 	s := &Server{
-		store:   store,
-		authSvc: authSvc,
+		store:          store,
+		authSvc:        authSvc,
+		trustedProxies: compileTrustedProxies(opts.TrustedProxies),
 	}
 
 	mux := http.NewServeMux()

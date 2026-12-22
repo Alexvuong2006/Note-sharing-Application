@@ -1,4 +1,4 @@
-# Script đóng gói và kiểm chứng bài nộp trên thư mục giải nén sạch (K11)
+﻿# Script đóng gói và kiểm chứng bài nộp trên thư mục giải nén sạch (K11)
 param(
     [string]$ArchiveName = "24120070-24120089-24120091.zip"
 )
@@ -54,7 +54,7 @@ try {
         try {
             go vet ./cmd/wasm
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            go build -o (Join-Path $CleanDir "noteshare_crypto.wasm") ./cmd/wasm
+            go build -ldflags="-s -w" -o (Join-Path $CleanDir "noteshare_crypto.wasm") ./cmd/wasm
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
             Remove-Item Env:GOOS -ErrorAction SilentlyContinue

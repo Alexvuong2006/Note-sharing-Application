@@ -20,6 +20,7 @@ type Session struct {
 	ExpiresAt           time.Time `json:"expires_at"`
 	KDFSalt             string    `json:"kdf_salt"`
 	PublicKey           string    `json:"public_key,omitempty"`
+	PublicKeyVerified   bool      `json:"public_key_verified,omitempty"`
 	EncryptedPrivateKey string    `json:"encrypted_private_key,omitempty"`
 }
 

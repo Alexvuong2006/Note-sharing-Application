@@ -10,7 +10,7 @@
 
   function getWorker() {
     if (!worker) {
-      const workerUrl = new URL("./js/crypto_worker.js", document.baseURI).href;
+      const workerUrl = new URL("./js/crypto_worker.js?v=20261221", document.baseURI).href;
       worker = new Worker(workerUrl);
       worker.onmessage = (event) => {
         const { id, ok, data, error } = event.data || {};
@@ -152,6 +152,23 @@
         [cipherBuffer]
       );
       return new Uint8Array(plainBuf);
+    },
+
+    async verifyOwnPublicKey(masterKey, username, encryptedPrivateKey, serverPublicKey) {
+      return callWorker("verifyOwnPublicKey", {
+        masterKey,
+        username,
+        encryptedPrivateKey,
+        serverPublicKey: serverPublicKey || "",
+      });
+    },
+
+    async keyFingerprint(publicKey) {
+      return callWorker("keyFingerprint", { publicKey });
+    },
+
+    async safetyNumber(publicKeyA, publicKeyB) {
+      return callWorker("safetyNumber", { publicKeyA, publicKeyB });
     },
   };
 

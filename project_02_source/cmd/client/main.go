@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"noteshare/internal/client"
+	"noteshare/internal/e2ee"
 )
 
 func main() {
@@ -48,6 +49,8 @@ func main() {
 		err = runRevoke(defaultServer, defaultConfigDir, args)
 	case "delete":
 		err = runDelete(defaultServer, defaultConfigDir, args)
+	case "fingerprint":
+		err = runFingerprint(defaultServer, defaultConfigDir, args)
 	case "-h", "--help", "help":
 		printUsage()
 		return
@@ -82,8 +85,9 @@ Commands:
   share     [-p <pass>] [--expire 24h] [--max-views 0] [--require-auth] <note_id>
                                                  Create a temporary share URL (#k=...)
   open      [-o <out>] <share_url>               Download & decrypt a note from a share URL
-  revoke    <share_id>                           Revoke a temporary share link
-  delete    <note_id>                            Delete one of your notes
+  revoke       <share_id>                           Revoke a temporary share link
+  delete       <note_id>                            Delete one of your notes
+  fingerprint  [--accept-new] [username]            Show your X25519 key fingerprint & pin/verify peer Safety Number
 
 Common flags (supported on every command):
   --server <url>        Server base URL (env: NOTESHARE_SERVER, default: http://127.0.0.1:8080)
@@ -140,6 +144,9 @@ func runRegister(defaultServer, defaultConfigDir string, args []string) error {
 	}
 	fmt.Printf("Registered user %q (id=%s)\n", res.Username, res.UserID)
 	fmt.Printf("X25519 public key uploaded; encrypted private key saved to %s\n", client.PrivateKeyPath(*configDir, res.Username))
+	if fp, fpErr := e2ee.KeyFingerprintBase64(res.PublicKey); fpErr == nil {
+		fmt.Printf("X25519 key fingerprint: %s\n", fp)
+	}
 	return nil
 }
 
@@ -169,6 +176,11 @@ func runLogin(defaultServer, defaultConfigDir string, args []string) error {
 		return err
 	}
 	fmt.Printf("Logged in as %q (expires %s)\n", sess.Username, sess.ExpiresAt.Format(time.RFC3339))
+	if sess.PublicKeyVerified {
+		if fp, fpErr := e2ee.KeyFingerprintBase64(sess.PublicKey); fpErr == nil {
+			fmt.Printf("X25519 key fingerprint: %s\n", fp)
+		}
+	}
 	return nil
 }
 
@@ -231,11 +243,12 @@ func runSend(defaultServer, defaultConfigDir string, args []string) error {
 	password := fs.String("p", "", "account password (required when sending an uploaded note_id)")
 	isFile := fs.Bool("file", false, "treat argument as a local file path instead of a note_id")
 	expireStr := fs.String("expire", "", "optional expiration duration (e.g. 1h, 24h)")
+	expectFP := fs.String("expect-fingerprint", "", "optional recipient X25519 key fingerprint to enforce before encrypting")
 	if err := fs.Parse(reorderArgs(args, map[string]bool{"file": true})); err != nil {
 		return err
 	}
 	if *recipient == "" || fs.NArg() < 1 {
-		return fmt.Errorf("usage: client send --to <username> [-p <password>] [--file] [--expire 24h] <note_id|file_path>")
+		return fmt.Errorf("usage: client send --to <username> [-p <password>] [--file] [--expire 24h] [--expect-fingerprint <fp>] <note_id|file_path>")
 	}
 
 	var ttl time.Duration
@@ -253,13 +266,13 @@ func runSend(defaultServer, defaultConfigDir string, args []string) error {
 		err  error
 	)
 	if *isFile {
-		meta, err = c.SendFileE2EE(fs.Arg(0), *recipient, ttl)
+		meta, err = c.SendFileE2EEWithExpectedFingerprint(fs.Arg(0), *recipient, ttl, *expectFP)
 	} else {
 		pw, pwErr := resolvePassword(*password)
 		if pwErr != nil {
 			return pwErr
 		}
-		meta, err = c.SendNoteE2EE(fs.Arg(0), *recipient, pw, ttl)
+		meta, err = c.SendNoteE2EEWithExpectedFingerprint(fs.Arg(0), *recipient, pw, ttl, *expectFP)
 	}
 	if err != nil {
 		return err
@@ -443,6 +456,36 @@ func runDelete(defaultServer, defaultConfigDir string, args []string) error {
 		return err
 	}
 	fmt.Printf("Deleted note %s\n", fs.Arg(0))
+	return nil
+}
+
+func runFingerprint(defaultServer, defaultConfigDir string, args []string) error {
+	fs := flag.NewFlagSet("fingerprint", flag.ContinueOnError)
+	serverURL := fs.String("server", defaultServer, "server base URL")
+	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
+	acceptNew := fs.Bool("accept-new", false, "accept and overwrite a changed peer key pin after out-of-band verification")
+	if err := fs.Parse(reorderArgs(args, map[string]bool{"accept-new": true})); err != nil {
+		return err
+	}
+	peer := ""
+	if fs.NArg() > 0 {
+		peer = fs.Arg(0)
+	}
+	c := client.New(*serverURL, *configDir)
+	user, ownFP, peerFP, safetyNum, err := c.GetKeyFingerprintsWithOptions(peer, *acceptNew)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Your X25519 fingerprint (%s): %s\n", user, ownFP)
+	if peer != "" {
+		fmt.Printf("Peer X25519 fingerprint (%s): %s\n", peer, peerFP)
+		fmt.Printf("Mutual Safety Number (%s <-> %s): %s\n", user, peer, safetyNum)
+		if *acceptNew {
+			fmt.Printf("Updated local pin for %s; subsequent sends will enforce this new key.\n", peer)
+		} else {
+			fmt.Printf("Pinned %s's key locally; subsequent sends will reject any key change.\n", peer)
+		}
+	}
 	return nil
 }
 

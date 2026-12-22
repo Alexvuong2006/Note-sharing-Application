@@ -41,7 +41,7 @@ Note-sharing-Application/
 │   ├── pkg/serverapp/        # Wrapper khởi tạo server cho cmd/server và httptest
 │   ├── pkg/clientapp/        # Wrapper xuất API client/crypto/e2ee cho bộ kiểm thử
 │   └── web/                  # Giao diện Web SPA tĩnh (HTML/CSS/JS + Web Worker WASM)
-├── .github/workflows/        # CI/CD tự động build WASM & deploy project_02_source/web lên GitHub Pages
+├── .github/workflows/        # CI (go test -race, vet, WASM, JS check) & deploy Web UI lên GitHub Pages
 ├── project_02_test/          # Bộ kiểm thử tích hợp, benchmark & script chạy test
 ├── project_02_report/        # Nội dung bản thảo báo cáo và file PDF nộp bài
 ├── docs/                     # Đặc tả API, AES modes và chia sẻ URL
@@ -64,12 +64,12 @@ Note-sharing-Application/
 ./scripts/build.sh
 ```
 
-Hoặc biên dịch thủ công (script ở trên đã tự biên dịch cả `server`, `client`, `project_02_source/web/wasm/noteshare_crypto.wasm` và chép `wasm_exec.js`):
+Hoặc biên dịch thủ công (script ở trên đã tự biên dịch cả `server`, `client`, `project_02_source/web/wasm/noteshare_crypto.wasm` với `-ldflags="-s -w"` và chép `wasm_exec.js`):
 ```bash
 cd project_02_source
 go build -o ../bin/server ./cmd/server
 go build -o ../bin/client ./cmd/client
-GOOS=js GOARCH=wasm go build -o web/wasm/noteshare_crypto.wasm ./cmd/wasm
+GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o web/wasm/noteshare_crypto.wasm ./cmd/wasm
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/wasm/wasm_exec.js
 ```
 
@@ -124,7 +124,9 @@ Giao diện Web chạy 100% mật mã phía trình duyệt (Go WASM trong Web Wo
   Sau khi chạy `.\scripts\build.ps1` và khởi động `server`, mở trực tiếp `http://127.0.0.1:8080/` (hoặc `http://<IP_LAN>:8080/` từ máy khác trong cùng mạng). Đường dẫn chia sẻ `/s/<share_id>#k=...` được Go Server tự động trả HTML mà **không trừ lượt xem**, sau đó trình duyệt giải mã cục bộ bằng `#k=`.
 - **Mô hình 2 – Tách Frontend (GitHub Pages) + Backend Go:**
   Mở https://alexvuong2006.github.io/Note-sharing-Application/, nhập địa chỉ Go Server vào ô **Server URL** ở thanh trên cùng và cấu hình `CORS_ALLOWED_ORIGINS=https://alexvuong2006.github.io` trên Go Server.
-  > **Lưu ý Mixed Content:** Do GitHub Pages chạy HTTPS, trình duyệt sẽ chặn gọi trực tiếp `http://<IP_LAN>:8080` (ngoại trừ `localhost`/`127.0.0.1`). Khi kết nối từ GitHub Pages tới IP LAN/VPS, hãy bật TLS (HTTPS) trên Go Server; nếu chạy HTTP thuần trong mạng nội bộ, hãy dùng trực tiếp Mô hình 1.
+  > **Lưu ý Mixed Content & Demo HTTPS nhanh:** Do GitHub Pages chạy HTTPS, trình duyệt sẽ chặn gọi trực tiếp `http://<IP_LAN>:8080` (ngoại trừ `localhost`/`127.0.0.1`). Khi cần kết nối từ GitHub Pages qua mạng khác (máy khác / 4G), có thể bật TLS (`TLS_CERT_FILE`/`TLS_KEY_FILE`) trên Go Server hoặc chạy nhanh Cloudflare Quick Tunnel (`cloudflared tunnel --url http://127.0.0.1:8080`) kèm đặt `TRUSTED_PROXIES=127.0.0.1,::1` (để rate-limit đọc đúng `CF-Connecting-IP` của từng máy khách thay vì dùng chung `127.0.0.1`) để có ngay URL `https://*.trycloudflare.com` hợp lệ; nếu demo HTTP thuần trong mạng nội bộ LAN thì dùng trực tiếp Mô hình 1 (`http://<IP_LAN>:8080/`).
+
+  > **Lưu ý về ghim khóa E2EE (TOFU):** Sau khi bấm **Kiểm tra khóa** ở tab Hộp thư E2EE trên Web, khóa công khai của người nhận được ghim trong bộ nhớ RAM phiên hiện tại (tự xóa khi đăng xuất/đóng tab) và sẽ cảnh báo `KEY CHANGED` / chặn gửi nếu máy chủ tráo khóa. Trên CLI, bảo vệ ghim khóa kích hoạt theo mô hình TOFU sau khi chạy `client fingerprint <peer>` (lưu lâu dài trong `known_peers.json`, chế độ `0600`, từ chối ghi đè khi đổi khóa trừ khi có `--accept-new`) hoặc khi truyền trực tiếp `--expect-fingerprint <fp>` lúc gửi; các phiên `session.json` lưu từ bản cũ chưa có `public_key_verified` cần chạy `client login` lại một lần để xác minh khóa riêng.
 
 ### 4. Sử dụng Client CLI
 
@@ -147,9 +149,11 @@ Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8
 ./bin/client open "<share_url>" -o shared_copy.pdf
 ./bin/client revoke <share_id>
 
-# 4. Chia sẻ đầu-cuối E2EE (X25519 + HKDF-SHA256) giữa hai người dùng
+# 4. Chia sẻ đầu-cuối E2EE (X25519 + HKDF-SHA256) & đối chiếu/ghim Safety Number chống MITM
+./bin/client fingerprint                   # Xem X25519 Key Fingerprint đã xác minh của bạn
+./bin/client fingerprint bob               # Xem Safety Number 2 chiều & ghim khóa của bob vào known_peers.json (dùng --accept-new để chấp nhận khóa mới nếu đổi hợp lệ)
 ./bin/client send <note_id> --to bob --expire 24h
-./bin/client send path/to/file.txt --file --to bob
+./bin/client send path/to/file.txt --file --to bob --expect-fingerprint <FINGERPRINT>
 ./bin/client receive                       # Liệt kê hộp thư đến
 ./bin/client receive <message_id> -o out.txt
 
@@ -159,7 +163,7 @@ Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8
 
 ### 5. Chạy kiểm thử và benchmark
 
-**Chạy toàn bộ unit test (24) & integration test (17):**
+**Chạy toàn bộ unit test (31) & integration test (17):**
 ```powershell
 # Windows (PowerShell)
 .\project_02_test\run_tests.ps1

@@ -104,4 +104,33 @@ func TestWasmOpsE2EERoundTrip(t *testing.T) {
 	if !bytes.Equal(got, secret) {
 		t.Fatalf("E2EE plaintext mismatch: got %q, want %q", got, secret)
 	}
+
+	aliceReg, err := generateRegistrationMaterialWithParams("alice", "AliceStrongPass2026!", fastKDF())
+	if err != nil {
+		t.Fatalf("alice registration material: %v", err)
+	}
+	fpBob, err := KeyFingerprintB64(bobReg.PublicKey)
+	if err != nil || len(fpBob) != 39 {
+		t.Fatalf("KeyFingerprintB64 failed: %q (%v)", fpBob, err)
+	}
+	sn1, err := SafetyNumberB64(aliceReg.PublicKey, bobReg.PublicKey)
+	if err != nil {
+		t.Fatalf("SafetyNumberB64(alice,bob): %v", err)
+	}
+	sn2, err := SafetyNumberB64(bobReg.PublicKey, aliceReg.PublicKey)
+	if err != nil || sn1 != sn2 {
+		t.Fatalf("SafetyNumberB64 must be symmetric: %q vs %q (%v)", sn1, sn2, err)
+	}
+
+	// VerifyOwnPublicKey succeeds with real public key and rejects a server-forged key (MITM).
+	verified, err := VerifyOwnPublicKey(bobMK, "bob", bobReg.EncryptedPrivateKey, bobReg.PublicKey)
+	if err != nil {
+		t.Fatalf("VerifyOwnPublicKey valid: %v", err)
+	}
+	if verified.PublicKey != bobReg.PublicKey || verified.Fingerprint != fpBob {
+		t.Fatalf("VerifyOwnPublicKey mismatch: got %+v", verified)
+	}
+	if _, err := VerifyOwnPublicKey(bobMK, "bob", bobReg.EncryptedPrivateKey, aliceReg.PublicKey); err == nil {
+		t.Fatal("VerifyOwnPublicKey must reject mismatched server public key (MITM)")
+	}
 }

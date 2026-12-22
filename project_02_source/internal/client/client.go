@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -225,6 +226,14 @@ func (c *Client) Register(username, password string) (RegisterResult, error) {
 		return RegisterResult{}, err
 	}
 
+	// Verify server echoed back our exact locally generated X25519 public key.
+	if strings.TrimSpace(res.PublicKey) != "" {
+		serverPub, decErr := decodeBase64Flexible(res.PublicKey)
+		if decErr != nil || subtle.ConstantTimeCompare(serverPub, privKey.PublicKey().Bytes()) != 1 {
+			return RegisterResult{}, errors.New("client: MITM warning — server returned a different public_key than generated locally")
+		}
+	}
+
 	// Persist encrypted private key locally (mode 0600).
 	if err := e2ee.SaveEncryptedPrivateKey(PrivateKeyPath(c.ConfigDir, username), sealedPriv); err != nil {
 		return RegisterResult{}, err
@@ -260,6 +269,54 @@ func (c *Client) Login(username, password string) (Session, error) {
 		return Session{}, err
 	}
 
+	// Verify that the server's public_key matches our own decrypted X25519 private key
+	// so a malicious server cannot forge our own key fingerprint / Safety Number.
+	// Prefer the AEAD-authenticated encrypted_private_key from the server (which can only
+	// decrypt under our master_key), falling back to a local copy if the server omits it.
+	keyPath := PrivateKeyPath(c.ConfigDir, resp.User.Username)
+	var sealedPriv []byte
+	if resp.User.EncryptedPrivateKey != "" {
+		dec, decErr := decodeBase64Flexible(resp.User.EncryptedPrivateKey)
+		if decErr != nil {
+			return Session{}, fmt.Errorf("client: decode encrypted_private_key: %w", decErr)
+		}
+		sealedPriv = dec
+	} else if localSealed, readErr := os.ReadFile(keyPath); readErr == nil && len(localSealed) > 0 {
+		sealedPriv = localSealed
+	}
+
+	verifiedPubKey := ""
+	pubKeyVerified := false
+	if len(sealedPriv) > 0 {
+		salt, saltErr := decodeBase64Flexible(resp.User.KDFSalt)
+		if saltErr != nil {
+			return Session{}, fmt.Errorf("client: decode kdf_salt: %w", saltErr)
+		}
+		masterKey, mkErr := appcrypto.DeriveMasterKey(password, salt, c.KDFParams)
+		if mkErr != nil {
+			return Session{}, fmt.Errorf("client: derive master_key during login key verification: %w", mkErr)
+		}
+		defer appcrypto.ZeroBytes(masterKey)
+
+		privKey, openErr := e2ee.OpenPrivateKey(masterKey, sealedPriv, resp.User.Username)
+		if openErr != nil {
+			return Session{}, fmt.Errorf("client: failed to unlock X25519 private key during login: %w", openErr)
+		}
+		derivedPub := privKey.PublicKey().Bytes()
+		if strings.TrimSpace(resp.User.PublicKey) != "" {
+			serverPub, pubErr := decodeBase64Flexible(resp.User.PublicKey)
+			if pubErr != nil || subtle.ConstantTimeCompare(derivedPub, serverPub) != 1 {
+				return Session{}, errors.New("client: MITM warning — server public_key does not match your decrypted X25519 private key")
+			}
+		}
+		verifiedPubKey = base64.RawURLEncoding.EncodeToString(derivedPub)
+		pubKeyVerified = true
+	} else if strings.TrimSpace(resp.User.PublicKey) != "" {
+		// Prevent silent downgrade where a malicious server omits encrypted_private_key
+		// on a fresh client to inject an unverified/forged public_key.
+		return Session{}, errors.New("client: MITM warning — server returned public_key without encrypted_private_key and no local key exists to verify ownership")
+	}
+
 	sess := Session{
 		ServerURL:           c.BaseURL,
 		UserID:              resp.User.UserID,
@@ -267,7 +324,8 @@ func (c *Client) Login(username, password string) (Session, error) {
 		Token:               resp.Token,
 		ExpiresAt:           resp.ExpiresAt,
 		KDFSalt:             resp.User.KDFSalt,
-		PublicKey:           resp.User.PublicKey,
+		PublicKey:           verifiedPubKey,
+		PublicKeyVerified:   pubKeyVerified,
 		EncryptedPrivateKey: resp.User.EncryptedPrivateKey,
 	}
 
@@ -275,14 +333,11 @@ func (c *Client) Login(username, password string) (Session, error) {
 		return Session{}, err
 	}
 
-	// Sync encrypted private key locally when missing or updated on the server.
-	keyPath := PrivateKeyPath(c.ConfigDir, sess.Username)
-	if sess.EncryptedPrivateKey != "" {
-		if sealed, decErr := decodeBase64Flexible(sess.EncryptedPrivateKey); decErr == nil {
-			existing, readErr := os.ReadFile(keyPath)
-			if readErr != nil || !bytes.Equal(existing, sealed) {
-				_ = e2ee.SaveEncryptedPrivateKey(keyPath, sealed)
-			}
+	// Sync encrypted private key locally when missing on disk.
+	if len(sealedPriv) > 0 {
+		existing, readErr := os.ReadFile(keyPath)
+		if readErr != nil || !bytes.Equal(existing, sealedPriv) {
+			_ = e2ee.SaveEncryptedPrivateKey(keyPath, sealedPriv)
 		}
 	}
 
@@ -528,21 +583,144 @@ func (c *Client) fetchRecipientPublicKey(token, recipientUsername string) ([]byt
 	return pubRaw, nil
 }
 
+type pinnedPeerEntry struct {
+	PublicKey   string `json:"public_key"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func knownPeersPath(configDir string) string {
+	return filepath.Join(configDir, "known_peers.json")
+}
+
+func peerPinKey(serverURL, peerUsername string) string {
+	return strings.TrimRight(strings.TrimSpace(serverURL), "/") + "|" + strings.ToLower(strings.TrimSpace(peerUsername))
+}
+
+func (c *Client) loadPinnedPeer(serverURL, peerUsername string) (pinnedPeerEntry, bool) {
+	data, err := os.ReadFile(knownPeersPath(c.ConfigDir))
+	if err != nil {
+		return pinnedPeerEntry{}, false
+	}
+	var m map[string]pinnedPeerEntry
+	if err := json.Unmarshal(data, &m); err != nil {
+		return pinnedPeerEntry{}, false
+	}
+	entry, ok := m[peerPinKey(serverURL, peerUsername)]
+	return entry, ok
+}
+
+func (c *Client) savePinnedPeer(serverURL, peerUsername string, pubRaw []byte, fp string) error {
+	if err := os.MkdirAll(c.ConfigDir, 0o700); err != nil {
+		return err
+	}
+	path := knownPeersPath(c.ConfigDir)
+	m := make(map[string]pinnedPeerEntry)
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &m)
+	}
+	m[peerPinKey(serverURL, peerUsername)] = pinnedPeerEntry{
+		PublicKey:   base64.RawURLEncoding.EncodeToString(pubRaw),
+		Fingerprint: fp,
+	}
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, raw, 0o600)
+}
+
+// GetKeyFingerprints returns the logged-in user's verified X25519 key fingerprint, and if peerUsername
+// is non-empty, also fetches and pins the peer's public key in known_peers.json (refusing to silently
+// overwrite a changed pin unless GetKeyFingerprintsWithOptions(..., true) is called).
+func (c *Client) GetKeyFingerprints(peerUsername string) (username, ownFP, peerFP, safetyNumber string, err error) {
+	return c.GetKeyFingerprintsWithOptions(peerUsername, false)
+}
+
+// GetKeyFingerprintsWithOptions checks the user's verified fingerprint and optionally fetches/pins
+// peerUsername's public key. If peerUsername was previously pinned with a different key, it returns
+// a KEY CHANGED error without modifying known_peers.json unless acceptNew is true.
+func (c *Client) GetKeyFingerprintsWithOptions(peerUsername string, acceptNew bool) (username, ownFP, peerFP, safetyNumber string, err error) {
+	sess, err := LoadSession(c.ConfigDir)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	username = sess.Username
+	if !sess.PublicKeyVerified || strings.TrimSpace(sess.PublicKey) == "" {
+		return username, "", "", "", errors.New("client: own X25519 public key is not verified from your private key (please re-login)")
+	}
+	ownPub, err := decodeBase64Flexible(sess.PublicKey)
+	if err != nil {
+		return username, "", "", "", fmt.Errorf("client: decode session public_key: %w", err)
+	}
+	ownFP, err = e2ee.KeyFingerprint(ownPub)
+	if err != nil {
+		return username, "", "", "", err
+	}
+
+	peerUsername = strings.TrimSpace(peerUsername)
+	if peerUsername == "" {
+		return username, ownFP, "", "", nil
+	}
+	peerPub, err := c.fetchRecipientPublicKey(sess.Token, peerUsername)
+	if err != nil {
+		return username, ownFP, "", "", err
+	}
+	peerFP, err = e2ee.KeyFingerprint(peerPub)
+	if err != nil {
+		return username, ownFP, "", "", err
+	}
+	safetyNumber, err = e2ee.SafetyNumber(ownPub, peerPub)
+	if err != nil {
+		return username, ownFP, peerFP, "", err
+	}
+
+	if existing, hasPin := c.loadPinnedPeer(c.BaseURL, peerUsername); hasPin {
+		existingPub, decErr := decodeBase64Flexible(existing.PublicKey)
+		if decErr != nil || subtle.ConstantTimeCompare(existingPub, peerPub) != 1 {
+			if !acceptNew {
+				return username, ownFP, peerFP, safetyNumber, fmt.Errorf(
+					"client: KEY CHANGED (possible MITM) for %q — pinned=%s, server=%s; refusing to overwrite pin (verify out-of-band and re-run with --accept-new only if legitimate)",
+					peerUsername, existing.Fingerprint, peerFP,
+				)
+			}
+		} else {
+			return username, ownFP, peerFP, safetyNumber, nil
+		}
+	}
+
+	if err := c.savePinnedPeer(c.BaseURL, peerUsername, peerPub, peerFP); err != nil {
+		return username, ownFP, peerFP, safetyNumber, fmt.Errorf("client: save pinned peer key: %w", err)
+	}
+	return username, ownFP, peerFP, safetyNumber, nil
+}
+
 // SendNoteE2EE downloads an existing note owned by the current user, decrypts it locally,
 // re-encrypts it for recipientUsername using ephemeral X25519 + HKDF-SHA256 + AES-256-GCM,
 // and posts it to POST /api/inbox. All session and note keys are wiped immediately after use.
 func (c *Client) SendNoteE2EE(noteID, recipientUsername, password string, ttl time.Duration) (InboxItemMeta, error) {
+	return c.SendNoteE2EEWithExpectedFingerprint(noteID, recipientUsername, password, ttl, "")
+}
+
+// SendNoteE2EEWithExpectedFingerprint works like SendNoteE2EE and additionally verifies
+// recipient's public key against expectedFingerprint (if non-empty) and any pinned key in known_peers.json.
+func (c *Client) SendNoteE2EEWithExpectedFingerprint(noteID, recipientUsername, password string, ttl time.Duration, expectedFingerprint string) (InboxItemMeta, error) {
 	filename, mimeType, plaintext, err := c.DownloadNoteBytes(noteID, password)
 	if err != nil {
 		return InboxItemMeta{}, err
 	}
 	defer appcrypto.ZeroBytes(plaintext)
 
-	return c.sendPlaintextE2EE(noteID, filename, mimeType, plaintext, recipientUsername, ttl)
+	return c.sendPlaintextE2EE(noteID, filename, mimeType, plaintext, recipientUsername, ttl, expectedFingerprint)
 }
 
 // SendFileE2EE reads a local file and sends it directly to recipientUsername via E2EE inbox.
 func (c *Client) SendFileE2EE(filePath, recipientUsername string, ttl time.Duration) (InboxItemMeta, error) {
+	return c.SendFileE2EEWithExpectedFingerprint(filePath, recipientUsername, ttl, "")
+}
+
+// SendFileE2EEWithExpectedFingerprint works like SendFileE2EE and additionally verifies
+// recipient's public key against expectedFingerprint (if non-empty) and any pinned key in known_peers.json.
+func (c *Client) SendFileE2EEWithExpectedFingerprint(filePath, recipientUsername string, ttl time.Duration, expectedFingerprint string) (InboxItemMeta, error) {
 	plaintext, err := os.ReadFile(filePath)
 	if err != nil {
 		return InboxItemMeta{}, fmt.Errorf("client: read file %s: %w", filePath, err)
@@ -554,10 +732,10 @@ func (c *Client) SendFileE2EE(filePath, recipientUsername string, ttl time.Durat
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	return c.sendPlaintextE2EE("", filename, mimeType, plaintext, recipientUsername, ttl)
+	return c.sendPlaintextE2EE("", filename, mimeType, plaintext, recipientUsername, ttl, expectedFingerprint)
 }
 
-func (c *Client) sendPlaintextE2EE(noteID, filename, mimeType string, plaintext []byte, recipientUsername string, ttl time.Duration) (InboxItemMeta, error) {
+func (c *Client) sendPlaintextE2EE(noteID, filename, mimeType string, plaintext []byte, recipientUsername string, ttl time.Duration, expectedFingerprint string) (InboxItemMeta, error) {
 	sess, err := LoadSession(c.ConfigDir)
 	if err != nil {
 		return InboxItemMeta{}, err
@@ -566,6 +744,19 @@ func (c *Client) sendPlaintextE2EE(noteID, filename, mimeType string, plaintext 
 	recipientPub, err := c.fetchRecipientPublicKey(sess.Token, recipientUsername)
 	if err != nil {
 		return InboxItemMeta{}, err
+	}
+	actualFP, err := e2ee.KeyFingerprint(recipientPub)
+	if err != nil {
+		return InboxItemMeta{}, err
+	}
+	if exp := strings.TrimSpace(expectedFingerprint); exp != "" && !strings.EqualFold(actualFP, exp) {
+		return InboxItemMeta{}, fmt.Errorf("client: MITM warning — recipient %q fingerprint mismatch (expected=%s, server=%s)", recipientUsername, exp, actualFP)
+	}
+	if pinned, ok := c.loadPinnedPeer(c.BaseURL, recipientUsername); ok {
+		pinnedPub, decErr := decodeBase64Flexible(pinned.PublicKey)
+		if decErr != nil || subtle.ConstantTimeCompare(pinnedPub, recipientPub) != 1 {
+			return InboxItemMeta{}, fmt.Errorf("client: MITM warning — recipient %q public key changed since verification (pinned=%s, server=%s); refusing to send", recipientUsername, pinned.Fingerprint, actualFP)
+		}
 	}
 
 	msgID, err := generateRandomID()

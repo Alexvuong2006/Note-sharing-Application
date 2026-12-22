@@ -17,7 +17,7 @@ echo "Building server and client..."
   if [ -d "$SOURCE_DIR/cmd/wasm" ]; then
     mkdir -p "$WASM_OUT_DIR"
     echo "Building WebAssembly (noteshare_crypto.wasm)..."
-    GOOS=js GOARCH=wasm go build -o "$WASM_OUT_DIR/noteshare_crypto.wasm" ./cmd/wasm
+    GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o "$WASM_OUT_DIR/noteshare_crypto.wasm" ./cmd/wasm
 
     GOROOT_DIR="$(go env GOROOT)"
     if [ -f "$GOROOT_DIR/lib/wasm/wasm_exec.js" ]; then
