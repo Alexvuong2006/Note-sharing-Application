@@ -14,3 +14,7 @@
 - GitHub Actions CI (`.github/workflows/ci.yml`): chạy `go vet` (native & WASM), `go test -race -count=1 ./...`, build WASM rút gọn và `node --check` cho cả 5 tệp JavaScript trên mọi push/PR vào `main`.
 - GitHub Pages (`.github/workflows/deploy-pages.yml`): xuất bản tự động giao diện Web tĩnh, kết nối tới máy chủ Go qua CORS an toàn hoặc đường hầm HTTPS (Cloudflare Tunnel).
 - Tổng kết kiểm thử tự động: **31 unit tests + 17 integration tests = 48/48 PASS (100%)**, kèm xác minh đóng gói sạch (`scripts/verify_package.ps1`).
+
+## A.5. Giới hạn mô hình đe dọa & Hướng nâng cấp mật mã chuyên sâu
+- **Tách khóa xác thực và khóa mã hóa phía khách (Client Key Splitting / PAKE):** Máy khách dẫn xuất `master_key` cục bộ rồi dùng HKDF tách thành `enc_key` (chỉ giữ ở client) và `auth_token` (chỉ gửi lên server thay mật khẩu gốc, theo mô hình Bitwarden) hoặc dùng giao thức PAKE (OPAQUE/SRP) để ngay cả máy chủ độc hại nghe lén lúc đăng nhập cũng không suy được khóa mã hóa.
+- **Xác thực danh tính người gửi trong E2EE (Authenticated E2EE):** Nâng cấp sang mô hình Noise IK (`DH(Alice_eph, Bob_static) || DH(Alice_static, Bob_static)` vào HKDF + ràng buộc danh tính người gửi/nhận vào AAD) hoặc chữ ký Ed25519 nhằm ngăn máy chủ độc hại mạo danh `sender_username`.
