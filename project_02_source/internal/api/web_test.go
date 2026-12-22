@@ -282,5 +282,13 @@ func TestTrustedProxyCFConnectingIPResolution(t *testing.T) {
 	if got := clientIPWithTrustedProxies(reqSpoof, trusted); got != "198.51.100.99" {
 		t.Fatalf("untrusted remote must not spoof CF-Connecting-IP, got %q", got)
 	}
+
+	// X-Forwarded-For walks right-to-left skipping trusted proxies, ignoring client-spoofed leftmost IP.
+	reqXFF := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+	reqXFF.RemoteAddr = "127.0.0.1:54321"
+	reqXFF.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.77, 127.0.0.1")
+	if got := clientIPWithTrustedProxies(reqXFF, trusted); got != "198.51.100.77" {
+		t.Fatalf("XFF right-to-left expected 198.51.100.77, got %q", got)
+	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -87,12 +88,16 @@ func compileTrustedProxies(entries []string) []netip.Prefix {
 		if strings.Contains(entry, "/") {
 			if p, err := netip.ParsePrefix(entry); err == nil {
 				prefixes = append(prefixes, p)
+			} else {
+				log.Printf("warning: ignoring invalid TRUSTED_PROXIES CIDR %q: %v", entry, err)
 			}
 			continue
 		}
 		if addr, err := netip.ParseAddr(entry); err == nil {
 			addr = addr.Unmap()
 			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		} else {
+			log.Printf("warning: ignoring invalid TRUSTED_PROXIES IP %q: %v", entry, err)
 		}
 	}
 	return prefixes
@@ -136,9 +141,16 @@ func clientIPWithTrustedProxies(r *http.Request, trusted []netip.Prefix) string 
 		}
 	}
 	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		for _, part := range strings.Split(xff, ",") {
-			if addr, err := netip.ParseAddr(strings.TrimSpace(part)); err == nil {
-				return addr.Unmap().String()
+		// Walk right-to-left skipping trusted proxy hops so a client-spoofed leftmost IP is ignored.
+		parts := strings.Split(xff, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			addr, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
+			if err != nil {
+				continue
+			}
+			addr = addr.Unmap()
+			if !isTrustedProxy(addr.String(), trusted) {
+				return addr.String()
 			}
 		}
 	}

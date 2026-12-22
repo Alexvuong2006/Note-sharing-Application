@@ -1015,6 +1015,19 @@
               ? await Crypto.safetyNumber(sess.public_key, pubRes.public_key)
               : "Chưa xác minh khóa cá nhân (đăng nhập lại)";
           const normRecipient = recipient.toLowerCase();
+          const existingPin = state.verifiedPeerKeys.get(normRecipient);
+          if (existingPin && existingPin.public_key !== pubRes.public_key) {
+            const warnMsg =
+              `CẢNH BÁO KEY CHANGED cho "${pubRes.username || recipient}"!\n` +
+              `Khóa đã ghim trước đó: ${existingPin.fingerprint}\n` +
+              `Khóa mới từ máy chủ:   ${peerFP}\n\n` +
+              `Chỉ chấp nhận ghi đè nếu bạn đã đối chiếu ngoài kênh rằng người nhận thực sự đổi khóa. Chấp nhận khóa mới?`;
+            if (!window.confirm(warnMsg)) {
+              errEl.textContent = `CẢNH BÁO MITM (KEY CHANGED): Giữ nguyên khóa đã ghim (${existingPin.fingerprint}) và từ chối khóa mới (${peerFP}).`;
+              errEl.classList.remove("hidden");
+              return;
+            }
+          }
           state.verifiedPeerKeys.set(normRecipient, {
             username: pubRes.username || recipient,
             public_key: pubRes.public_key,

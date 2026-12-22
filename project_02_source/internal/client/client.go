@@ -285,7 +285,8 @@ func (c *Client) Login(username, password string) (Session, error) {
 		sealedPriv = localSealed
 	}
 
-	verifiedPubKey := resp.User.PublicKey
+	verifiedPubKey := ""
+	pubKeyVerified := false
 	if len(sealedPriv) > 0 {
 		salt, saltErr := decodeBase64Flexible(resp.User.KDFSalt)
 		if saltErr != nil {
@@ -309,6 +310,11 @@ func (c *Client) Login(username, password string) (Session, error) {
 			}
 		}
 		verifiedPubKey = base64.RawURLEncoding.EncodeToString(derivedPub)
+		pubKeyVerified = true
+	} else if strings.TrimSpace(resp.User.PublicKey) != "" {
+		// Prevent silent downgrade where a malicious server omits encrypted_private_key
+		// on a fresh client to inject an unverified/forged public_key.
+		return Session{}, errors.New("client: MITM warning — server returned public_key without encrypted_private_key and no local key exists to verify ownership")
 	}
 
 	sess := Session{
@@ -319,6 +325,7 @@ func (c *Client) Login(username, password string) (Session, error) {
 		ExpiresAt:           resp.ExpiresAt,
 		KDFSalt:             resp.User.KDFSalt,
 		PublicKey:           verifiedPubKey,
+		PublicKeyVerified:   pubKeyVerified,
 		EncryptedPrivateKey: resp.User.EncryptedPrivateKey,
 	}
 
@@ -623,16 +630,23 @@ func (c *Client) savePinnedPeer(serverURL, peerUsername string, pubRaw []byte, f
 }
 
 // GetKeyFingerprints returns the logged-in user's verified X25519 key fingerprint, and if peerUsername
-// is non-empty, also fetches and pins the peer's public key in known_peers.json to return peerFP
-// and the symmetric Safety Number. Subsequent E2EE sends reject any key substitution by the server.
+// is non-empty, also fetches and pins the peer's public key in known_peers.json (refusing to silently
+// overwrite a changed pin unless GetKeyFingerprintsWithOptions(..., true) is called).
 func (c *Client) GetKeyFingerprints(peerUsername string) (username, ownFP, peerFP, safetyNumber string, err error) {
+	return c.GetKeyFingerprintsWithOptions(peerUsername, false)
+}
+
+// GetKeyFingerprintsWithOptions checks the user's verified fingerprint and optionally fetches/pins
+// peerUsername's public key. If peerUsername was previously pinned with a different key, it returns
+// a KEY CHANGED error without modifying known_peers.json unless acceptNew is true.
+func (c *Client) GetKeyFingerprintsWithOptions(peerUsername string, acceptNew bool) (username, ownFP, peerFP, safetyNumber string, err error) {
 	sess, err := LoadSession(c.ConfigDir)
 	if err != nil {
 		return "", "", "", "", err
 	}
 	username = sess.Username
-	if strings.TrimSpace(sess.PublicKey) == "" {
-		return username, "", "", "", errors.New("client: session does not contain a registered X25519 public key")
+	if !sess.PublicKeyVerified || strings.TrimSpace(sess.PublicKey) == "" {
+		return username, "", "", "", errors.New("client: own X25519 public key is not verified from your private key (please re-login)")
 	}
 	ownPub, err := decodeBase64Flexible(sess.PublicKey)
 	if err != nil {
@@ -659,6 +673,21 @@ func (c *Client) GetKeyFingerprints(peerUsername string) (username, ownFP, peerF
 	if err != nil {
 		return username, ownFP, peerFP, "", err
 	}
+
+	if existing, hasPin := c.loadPinnedPeer(c.BaseURL, peerUsername); hasPin {
+		existingPub, decErr := decodeBase64Flexible(existing.PublicKey)
+		if decErr != nil || subtle.ConstantTimeCompare(existingPub, peerPub) != 1 {
+			if !acceptNew {
+				return username, ownFP, peerFP, safetyNumber, fmt.Errorf(
+					"client: KEY CHANGED (possible MITM) for %q — pinned=%s, server=%s; refusing to overwrite pin (verify out-of-band and re-run with --accept-new only if legitimate)",
+					peerUsername, existing.Fingerprint, peerFP,
+				)
+			}
+		} else {
+			return username, ownFP, peerFP, safetyNumber, nil
+		}
+	}
+
 	if err := c.savePinnedPeer(c.BaseURL, peerUsername, peerPub, peerFP); err != nil {
 		return username, ownFP, peerFP, safetyNumber, fmt.Errorf("client: save pinned peer key: %w", err)
 	}

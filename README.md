@@ -126,6 +126,8 @@ Giao diện Web chạy 100% mật mã phía trình duyệt (Go WASM trong Web Wo
   Mở https://alexvuong2006.github.io/Note-sharing-Application/, nhập địa chỉ Go Server vào ô **Server URL** ở thanh trên cùng và cấu hình `CORS_ALLOWED_ORIGINS=https://alexvuong2006.github.io` trên Go Server.
   > **Lưu ý Mixed Content & Demo HTTPS nhanh:** Do GitHub Pages chạy HTTPS, trình duyệt sẽ chặn gọi trực tiếp `http://<IP_LAN>:8080` (ngoại trừ `localhost`/`127.0.0.1`). Khi cần kết nối từ GitHub Pages qua mạng khác (máy khác / 4G), có thể bật TLS (`TLS_CERT_FILE`/`TLS_KEY_FILE`) trên Go Server hoặc chạy nhanh Cloudflare Quick Tunnel (`cloudflared tunnel --url http://127.0.0.1:8080`) kèm đặt `TRUSTED_PROXIES=127.0.0.1,::1` (để rate-limit đọc đúng `CF-Connecting-IP` của từng máy khách thay vì dùng chung `127.0.0.1`) để có ngay URL `https://*.trycloudflare.com` hợp lệ; nếu demo HTTP thuần trong mạng nội bộ LAN thì dùng trực tiếp Mô hình 1 (`http://<IP_LAN>:8080/`).
 
+  > **Lưu ý về ghim khóa E2EE trên Web:** Sau khi bấm **Kiểm tra khóa** ở tab Hộp thư E2EE, khóa công khai của người nhận được ghim trong bộ nhớ RAM phiên hiện tại (tự xóa khi đăng xuất/đóng tab) và sẽ cảnh báo `KEY CHANGED` / chặn gửi nếu máy chủ tráo khóa. Trên CLI, khóa đã ghim được lưu lâu dài trong `known_peers.json` (chế độ `0600`) và từ chối ghi đè khi đổi khóa trừ khi xác nhận rõ bằng cờ `--accept-new`.
+
 ### 4. Sử dụng Client CLI
 
 Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8080`, biến môi trường `NOTESHARE_SERVER`) và `--config-dir <dir>` (mặc định `~/.noteshare`, biến môi trường `NOTESHARE_CONFIG_DIR`).
@@ -147,11 +149,11 @@ Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8
 ./bin/client open "<share_url>" -o shared_copy.pdf
 ./bin/client revoke <share_id>
 
-# 4. Chia sẻ đầu-cuối E2EE (X25519 + HKDF-SHA256) & đối chiếu Safety Number chống MITM
-./bin/client fingerprint                   # Xem X25519 Key Fingerprint của bạn
-./bin/client fingerprint bob               # Xem Key Fingerprint của bob & Safety Number chung 2 chiều
+# 4. Chia sẻ đầu-cuối E2EE (X25519 + HKDF-SHA256) & đối chiếu/ghim Safety Number chống MITM
+./bin/client fingerprint                   # Xem X25519 Key Fingerprint đã xác minh của bạn
+./bin/client fingerprint bob               # Xem Safety Number 2 chiều & ghim khóa của bob vào known_peers.json (dùng --accept-new để chấp nhận khóa mới nếu đổi hợp lệ)
 ./bin/client send <note_id> --to bob --expire 24h
-./bin/client send path/to/file.txt --file --to bob
+./bin/client send path/to/file.txt --file --to bob --expect-fingerprint <FINGERPRINT>
 ./bin/client receive                       # Liệt kê hộp thư đến
 ./bin/client receive <message_id> -o out.txt
 
@@ -161,7 +163,7 @@ Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8
 
 ### 5. Chạy kiểm thử và benchmark
 
-**Chạy toàn bộ unit test (29) & integration test (17):**
+**Chạy toàn bộ unit test (31) & integration test (17):**
 ```powershell
 # Windows (PowerShell)
 .\project_02_test\run_tests.ps1

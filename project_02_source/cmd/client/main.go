@@ -87,7 +87,7 @@ Commands:
   open      [-o <out>] <share_url>               Download & decrypt a note from a share URL
   revoke       <share_id>                           Revoke a temporary share link
   delete       <note_id>                            Delete one of your notes
-  fingerprint  [username]                           Show your X25519 key fingerprint & peer Safety Number
+  fingerprint  [--accept-new] [username]            Show your X25519 key fingerprint & pin/verify peer Safety Number
 
 Common flags (supported on every command):
   --server <url>        Server base URL (env: NOTESHARE_SERVER, default: http://127.0.0.1:8080)
@@ -176,8 +176,10 @@ func runLogin(defaultServer, defaultConfigDir string, args []string) error {
 		return err
 	}
 	fmt.Printf("Logged in as %q (expires %s)\n", sess.Username, sess.ExpiresAt.Format(time.RFC3339))
-	if fp, fpErr := e2ee.KeyFingerprintBase64(sess.PublicKey); fpErr == nil {
-		fmt.Printf("X25519 key fingerprint: %s\n", fp)
+	if sess.PublicKeyVerified {
+		if fp, fpErr := e2ee.KeyFingerprintBase64(sess.PublicKey); fpErr == nil {
+			fmt.Printf("X25519 key fingerprint: %s\n", fp)
+		}
 	}
 	return nil
 }
@@ -461,7 +463,8 @@ func runFingerprint(defaultServer, defaultConfigDir string, args []string) error
 	fs := flag.NewFlagSet("fingerprint", flag.ContinueOnError)
 	serverURL := fs.String("server", defaultServer, "server base URL")
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
-	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
+	acceptNew := fs.Bool("accept-new", false, "accept and overwrite a changed peer key pin after out-of-band verification")
+	if err := fs.Parse(reorderArgs(args, map[string]bool{"accept-new": true})); err != nil {
 		return err
 	}
 	peer := ""
@@ -469,7 +472,7 @@ func runFingerprint(defaultServer, defaultConfigDir string, args []string) error
 		peer = fs.Arg(0)
 	}
 	c := client.New(*serverURL, *configDir)
-	user, ownFP, peerFP, safetyNum, err := c.GetKeyFingerprints(peer)
+	user, ownFP, peerFP, safetyNum, err := c.GetKeyFingerprintsWithOptions(peer, *acceptNew)
 	if err != nil {
 		return err
 	}
@@ -477,7 +480,11 @@ func runFingerprint(defaultServer, defaultConfigDir string, args []string) error
 	if peer != "" {
 		fmt.Printf("Peer X25519 fingerprint (%s): %s\n", peer, peerFP)
 		fmt.Printf("Mutual Safety Number (%s <-> %s): %s\n", user, peer, safetyNum)
-		fmt.Printf("Pinned %s's key locally; subsequent sends will reject any key change.\n", peer)
+		if *acceptNew {
+			fmt.Printf("Updated local pin for %s; subsequent sends will enforce this new key.\n", peer)
+		} else {
+			fmt.Printf("Pinned %s's key locally; subsequent sends will reject any key change.\n", peer)
+		}
 	}
 	return nil
 }
