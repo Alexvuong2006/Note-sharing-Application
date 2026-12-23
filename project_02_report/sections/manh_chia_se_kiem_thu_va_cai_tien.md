@@ -65,7 +65,7 @@ flowchart TD
 | **Client Crypto & E2EE** | `crypto_e2ee_client_test.go` | Mã hóa/giải mã AES-256-GCM, phát hiện sai khóa/sửa bản mã, tính duy nhất của nonce (100 lần liên tiếp), trao đổi khóa X25519 + HKDF tạo cùng `session_key`, mỗi phiên một khóa khác nhau, luồng gửi/nhận E2EE | Đạt |
 | **Share URL & Access Control** | `share_test.go`, `share_access_control_test.go` | Sinh/kiểm tra chữ ký HMAC của `share_id`, kiểm tra scheme `http`/`https`, phân tích fragment `#k=`, mở link thành công end-to-end, sửa `#k=` gây lỗi AES-GCM, không gửi JWT sang origin khác, chặn vượt `max_views` (`410`), chặn link hết hạn (`410`), chặn thu hồi (`410`), chặn sửa token (`403`), chặn thiếu JWT khi `require_auth=true` (`401` không trừ lượt xem), goroutine tự xóa dữ liệu hết hạn (`404`) | Đạt |
 
-> **Tổng hợp kết quả chạy bộ kiểm thử (`project_02_test/run_tests.ps1`, Go 1.27):** **20/20 unit test** (`project_02_source`) và **11/11 integration test** (`project_02_test`) đều **PASS**, `go vet ./...` không có cảnh báo, `scripts/build.ps1` biên dịch thành công `server` và `client`.
+> **Tổng hợp kết quả chạy bộ kiểm thử (`project_02_test/run_tests.ps1`, Go >= 1.26):** **32/32 unit test** (`project_02_source`) và **17/17 integration test** (`project_02_test`) đều **PASS (49/49)**, `go vet ./...` không có cảnh báo, `scripts/build.ps1` biên dịch thành công `server`, `client` và `noteshare_crypto.wasm`.
 
 ---
 
@@ -73,5 +73,5 @@ flowchart TD
 
 1. **Nâng cấp tầng lưu trữ sang SQLite / PostgreSQL:** Hiện tại `FileStore` lưu metadata dưới dạng tệp JSON nguyên tử phù hợp cho quy mô vừa và nhỏ; khi số lượng người dùng và ghi chú tăng lớn, có thể triển khai một `Store` mới dùng SQLite (`modernc.org/sqlite`) hoặc PostgreSQL mà không cần sửa tầng API nhờ interface `storage.Store`.
 2. **Hỗ trợ Forward Secrecy cho tài khoản lâu dài & đa thiết bị:** Bổ sung cơ chế xoay vòng cặp khóa X25519 định kỳ và mã hóa bản sao khóa riêng bằng cụm từ khôi phục (*recovery phrase*).
-3. **Giao diện Web / Desktop thân thiện:** Xây dựng thêm giao diện người dùng (Web SPA hoặc TUI) để người nhận có thể mở trực tiếp URL `#k=...` trên trình duyệt và giải mã bằng WebCrypto API mà không cần cài đặt CLI.
+3. **Tách khóa xác thực khỏi khóa mã hóa (Client Key Splitting / PAKE) & Authenticated E2EE:** Nâng cấp luồng đăng nhập để máy khách tách `master_key` qua HKDF thành `enc_key` (giữ cục bộ) và `auth_token` (gửi lên server) hoặc dùng giao thức PAKE (OPAQUE/SRP), kết hợp ràng buộc khóa tĩnh người gửi (Noise IK / chữ ký Ed25519) nhằm bảo vệ người dùng ngay cả trước máy chủ độc hại chủ động (xem Phụ lục A.5).
 4. **Hạn mức dung lượng & nhật ký kiểm toán (*Audit Log*):** Bổ sung giới hạn dung lượng lưu trữ theo từng người dùng và ghi nhận lịch sử truy cập các liên kết chia sẻ để chủ sở hữu theo dõi.

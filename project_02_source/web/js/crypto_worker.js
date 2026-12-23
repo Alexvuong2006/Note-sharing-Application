@@ -11,7 +11,7 @@ async function ensureWasmReady() {
   }
   if (!initPromise) {
     initPromise = (async () => {
-      const assetVer = new URL(self.location.href).searchParams.get("v") || "20261221";
+      const assetVer = new URL(self.location.href).searchParams.get("v") || "20261223";
       const wasmExecUrl = new URL(`../wasm/wasm_exec.js?v=${encodeURIComponent(assetVer)}`, self.location.href).href;
       const wasmBinUrl = new URL(`../wasm/noteshare_crypto.wasm?v=${encodeURIComponent(assetVer)}`, self.location.href).href;
 
@@ -24,7 +24,7 @@ async function ensureWasmReady() {
       let result;
       const resp = await fetch(wasmBinUrl, { cache: "default" });
       if (!resp.ok) {
-        throw new Error(`Failed to fetch WASM binary (${resp.status}). Run scripts/build.ps1 first.`);
+        throw new Error(`Failed to fetch WASM binary (${resp.status}). Build ./cmd/wasm (GOOS=js GOARCH=wasm) or run scripts/build.ps1.`);
       }
 
       if (typeof WebAssembly.instantiateStreaming === "function") {

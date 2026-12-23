@@ -21,7 +21,7 @@
 
 ## Yêu cầu môi trường
 
-- **Go** `>= 1.24` (kiểm thử trên Go `1.27.1`, thuần Go, không cần CGO).
+- **Go** `>= 1.26` (kiểm thử trên Go `1.26.x`, `1.27.1` và `1.27.5`; thuần Go, không cần CGO). Khi chạy trực tiếp `cmd/server` từ mã nguồn giải nén sạch, server tự động biên dịch `noteshare_crypto.wasm` và chép `wasm_exec.js` nếu chưa có.
 
 ## Cấu trúc thư mục
 
@@ -163,7 +163,7 @@ Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8
 
 ### 5. Chạy kiểm thử và benchmark
 
-**Chạy toàn bộ unit test (31) & integration test (17):**
+**Chạy toàn bộ unit test (32) & integration test (17):**
 ```powershell
 # Windows (PowerShell)
 .\project_02_test\run_tests.ps1

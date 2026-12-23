@@ -42,6 +42,12 @@ func main() {
 		log.Fatalf("invalid JWT_TTL %q: must be a positive Go duration (e.g. 1h, 30m)", jwtTTLStr)
 	}
 
+	if webDir != "" {
+		if err := ensureWebWasm(webDir); err != nil {
+			log.Printf("warning: could not auto-prepare WebAssembly bundle (%v); prebuild with GOOS=js GOARCH=wasm go build -o web/wasm/noteshare_crypto.wasm ./cmd/wasm", err)
+		}
+	}
+
 	app, err := serverapp.New(serverapp.Config{
 		DataDir:              dataDir,
 		AuthPepper:           pepper,
