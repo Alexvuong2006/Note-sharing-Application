@@ -56,7 +56,9 @@ func ensureWebWasm(webDir string) error {
 	}
 
 	if needExec {
-		gorootOut, err := exec.Command(goBin, "env", "GOROOT").Output()
+		gorootCmd := exec.Command(goBin, "env", "GOROOT")
+		gorootCmd.Dir = sourceDir
+		gorootOut, err := gorootCmd.Output()
 		if err != nil {
 			return fmt.Errorf("query go env GOROOT: %w", err)
 		}

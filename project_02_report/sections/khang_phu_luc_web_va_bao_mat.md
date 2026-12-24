@@ -3,7 +3,7 @@
 ## A.1. Kiến trúc Giao diện Web và Tương thích hai chiều CLI ↔ Web
 - Biên dịch trực tiếp lõi mật mã Go (`internal/crypto`, `internal/e2ee`) sang WebAssembly (`cmd/wasm/noteshare_crypto.wasm`) chạy trong dedicated **Web Worker** (không làm khựng giao diện khi chạy Argon2id 64 MiB).
 - Tương thích tuyệt đối CLI ↔ Web cho AES-256-GCM + AAD (`note_id`), bọc khóa `note_key`, E2EE Ephemeral X25519 + HKDF-SHA256 và liên kết chia sẻ `#k=...`.
-- Tối ưu truyền tải & tự động khởi tạo WASM: rút gọn bảng ký hiệu (`-ldflags="-s -w"`, còn 5,23 MB) + nén `gzip` tự động trên máy chủ Go còn **1,56 MB** (giảm **70,2%**); khi chạy từ gói mã nguồn nộp bài sạch (đã lược bỏ sẵn tệp nhị phân `.wasm`), `cmd/server` tự động biên dịch `./cmd/wasm` và sao chép `wasm_exec.js` từ `GOROOT` ngay lúc khởi động.
+- Tối ưu truyền tải & tự động khởi tạo WASM: rút gọn bảng ký hiệu (`-ldflags="-s -w"`, đạt 5,23 MB trên `go1.27.1` và ~3,82 MB trên `go1.26.12` do khác biệt runtime theo phiên bản Go) + nén `gzip` tự động trên máy chủ Go còn **1,56 MB** trên `go1.27.1` (giảm **70,2%**); khi chạy từ gói mã nguồn nộp bài sạch (đã lược bỏ sẵn tệp nhị phân `.wasm`), `cmd/server` tự động biên dịch `./cmd/wasm` và sao chép `wasm_exec.js` từ `GOROOT` ngay lúc khởi động.
 - Bảo vệ trình duyệt: `Content-Security-Policy` chặt chẽ (không script nội tuyến), render 100% qua DOM API + `textContent` (chống XSS), không gửi fragment `#k=...` lên máy chủ, và đàm phán nội dung HTML/JSON cho `GET /s/{share_id}` không trừ oan lượt xem.
 
 ## A.2. Kiểm chứng khóa công khai E2EE (Key Fingerprint & Safety Number)

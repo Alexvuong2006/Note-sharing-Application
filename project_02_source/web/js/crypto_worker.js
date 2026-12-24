@@ -11,7 +11,7 @@ async function ensureWasmReady() {
   }
   if (!initPromise) {
     initPromise = (async () => {
-      const assetVer = new URL(self.location.href).searchParams.get("v") || "20261223";
+      const assetVer = new URL(self.location.href).searchParams.get("v") || "20261224";
       const wasmExecUrl = new URL(`../wasm/wasm_exec.js?v=${encodeURIComponent(assetVer)}`, self.location.href).href;
       const wasmBinUrl = new URL(`../wasm/noteshare_crypto.wasm?v=${encodeURIComponent(assetVer)}`, self.location.href).href;
 
