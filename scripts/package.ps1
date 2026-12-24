@@ -42,11 +42,36 @@ try {
         }
     }
 
-    # Loai bo du lieu tam / binary bien dich san neu co (bao gom artifact WASM build tu cmd/wasm)
-    Get-ChildItem -Path $StagingDir -Recurse -Include "*.db","*.db-wal","*.db-shm","*.exe","*.out","*.test","*.wasm","wasm_exec.js" | Remove-Item -Force -ErrorAction SilentlyContinue
+    # Loai bo du lieu runtime cua server (project_02_source/data/) neu nguoi dung tung chay thu local
+    $RuntimeDataDir = Join-Path $StagingDir "project_02_source\data"
+    if (Test-Path $RuntimeDataDir) {
+        Remove-Item -Recurse -Force $RuntimeDataDir
+    }
 
-    Compress-Archive -Path (Join-Path $StagingDir "*") -DestinationPath $OutPath -CompressionLevel Optimal
-    Write-Host "Da dong goi thanh cong: $OutPath" -ForegroundColor Green
+    # Loai bo du lieu tam / tep nhay cam / binary bien dich san neu co (bao gom artifact WASM build tu cmd/wasm)
+    Get-ChildItem -Path $StagingDir -Recurse -File -Include "*.db","*.db-wal","*.db-shm","*.exe","*.out","*.test","*.wasm","wasm_exec.js",".env","*.env","*.key","*.key.enc","db.json","session.json","known_peers.json" | Remove-Item -Force -ErrorAction SilentlyContinue
+
+    # Tao file ZIP chuan POSIX (dau '/') bang System.IO.Compression de giai nen dung tren Windows, macOS va Linux
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $StagingFull = (Resolve-Path $StagingDir).Path.TrimEnd('\', '/')
+    $zip = [System.IO.Compression.ZipFile]::Open($OutPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $files = Get-ChildItem -Path $StagingFull -Recurse -File | Sort-Object FullName
+        foreach ($file in $files) {
+            $relPath = $file.FullName.Substring($StagingFull.Length + 1)
+            $entryName = $relPath -replace '\\', '/'
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zip,
+                $file.FullName,
+                $entryName,
+                [System.IO.Compression.CompressionLevel]::Optimal
+            ) | Out-Null
+        }
+    } finally {
+        $zip.Dispose()
+    }
+    Write-Host "Da dong goi thanh cong (POSIX '/' paths): $OutPath" -ForegroundColor Green
 } finally {
     Remove-Item -Recurse -Force $StagingDir -ErrorAction SilentlyContinue
 }

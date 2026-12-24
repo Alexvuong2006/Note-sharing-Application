@@ -32,13 +32,13 @@
 
 ### 1.3 Hướng dẫn biên dịch và chạy từ mã nguồn nộp kèm
 
-**Yêu cầu môi trường:** Cài đặt trình biên dịch **Go** phiên bản từ `1.24` trở lên (thử nghiệm chính thức trên Go `1.27.1`). Hệ thống không phụ thuộc CGO hay trình biên dịch C bên ngoài.
+**Yêu cầu môi trường:** Cài đặt trình biên dịch **Go** phiên bản từ `1.26` trở lên (kiểm thử trên Go `1.26.x`, `1.27.1` và `1.27.5`). Hệ thống không phụ thuộc CGO hay trình biên dịch C bên ngoài.
 
-**Các bước thực hiện:**
+**Các bước thực hiện (áp dụng trực tiếp trên gói nộp bài giải nén gồm 3 thư mục `project_02_source`, `project_02_test`, `project_02_report`):**
 
 1. **Biên dịch mã nguồn:**
-   - Mở terminal tại thư mục gốc chứa `project_02_source`, `project_02_test`, `project_02_report`.
-   - Di chuyển vào thư mục `project_02_source` và thực hiện lệnh biên dịch hai tệp thực thi `server` và `client` (hoặc chạy script `scripts/build.ps1` trên Windows / `scripts/build.sh` trên Linux/macOS).
+   - Mở terminal tại thư mục `project_02_source` và biên dịch `go build -o server ./cmd/server`, `go build -o client ./cmd/client` (trên Windows thêm đuôi `.exe`; hoặc chạy `scripts/build.ps1` / `scripts/build.sh` trên kho Git).
+   - Khi khởi chạy từ bản nộp sạch chưa có tệp nhị phân `.wasm`, `cmd/server` sẽ tự động biên dịch `./cmd/wasm` sang `web/wasm/noteshare_crypto.wasm` (`-ldflags="-s -w"`) và chép `wasm_exec.js` từ `go env GOROOT` nếu máy có sẵn Go SDK.
 2. **Cấu hình biến môi trường cho máy chủ:**
    - Thiết lập hai biến bí mật bắt buộc: `AUTH_PEPPER` (tối thiểu 16 ký tự ngẫu nhiên) và `JWT_SECRET` (tối thiểu 32 ký tự ngẫu nhiên).
    - Các biến tùy chọn: `SERVER_ADDR` (mặc định `127.0.0.1:8080`), `DATA_DIR` (mặc định `./data`), `JWT_TTL` (mặc định `1h`), `TLS_CERT_FILE` và `TLS_KEY_FILE` (khi muốn chạy HTTPS).

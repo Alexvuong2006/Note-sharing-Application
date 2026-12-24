@@ -10,7 +10,7 @@
 
   function getWorker() {
     if (!worker) {
-      const workerUrl = new URL("./js/crypto_worker.js?v=20261221", document.baseURI).href;
+      const workerUrl = new URL("./js/crypto_worker.js?v=20261224", document.baseURI).href;
       worker = new Worker(workerUrl);
       worker.onmessage = (event) => {
         const { id, ok, data, error } = event.data || {};
