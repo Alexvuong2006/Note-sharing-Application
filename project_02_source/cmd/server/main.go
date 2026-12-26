@@ -135,4 +135,3 @@ func resolveWebDir(explicitDir string) string {
 	}
 	return ""
 }
-

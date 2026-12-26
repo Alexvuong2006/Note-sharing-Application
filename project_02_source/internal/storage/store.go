@@ -52,4 +52,3 @@ type Store interface {
 	DeleteInboxMessage(messageID string) error
 	PurgeExpiredInbox(now time.Time) (int, error)
 }
-

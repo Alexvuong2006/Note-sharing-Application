@@ -25,11 +25,11 @@ type Argon2Config struct {
 
 // Config configures an instance of the Note-Sharing server application.
 type Config struct {
-	DataDir          string
-	AuthPepper       string
-	JWTSecret        string
-	JWTTTL           time.Duration
-	Argon2           *Argon2Config      // nil uses OWASP default (64 MiB, t=2, p=4)
+	DataDir              string
+	AuthPepper           string
+	JWTSecret            string
+	JWTTTL               time.Duration
+	Argon2               *Argon2Config      // nil uses OWASP default (64 MiB, t=2, p=4)
 	LoginMaxAttempts     int                // <= 0 defaults to 5
 	LoginRateWindow      time.Duration      // <= 0 defaults to 1 minute
 	ShareRegistrar       api.ShareRegistrar // optional override; nil uses default internal/share service

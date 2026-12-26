@@ -253,4 +253,3 @@ func TestFingerprintRefusesToOverwritePinOnKeyChangeUnlessAccepted(t *testing.T)
 		t.Fatalf("GetKeyFingerprintsWithOptions(..., true) failed: %v (fp=%q)", err, acceptedFP)
 	}
 }
-

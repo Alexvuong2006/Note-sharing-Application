@@ -234,4 +234,3 @@ func TestAuthServiceRegisterAndLogin(t *testing.T) {
 		t.Fatalf("expected ErrRateLimited, got %v", err)
 	}
 }
-

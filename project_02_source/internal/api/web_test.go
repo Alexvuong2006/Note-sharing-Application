@@ -291,4 +291,3 @@ func TestTrustedProxyCFConnectingIPResolution(t *testing.T) {
 		t.Fatalf("XFF right-to-left expected 198.51.100.77, got %q", got)
 	}
 }
-

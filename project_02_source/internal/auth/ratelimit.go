@@ -111,4 +111,3 @@ func (l *LoginRateLimiter) pruneLocked(key string, now time.Time) []time.Time {
 	l.attempts[key] = kept
 	return kept
 }
-

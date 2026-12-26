@@ -713,4 +713,3 @@ func (fs *FileStore) PurgeExpiredInbox(now time.Time) (int, error) {
 	}
 	return len(removed), nil
 }
-

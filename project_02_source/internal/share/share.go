@@ -237,16 +237,16 @@ type shareMetaResponse struct {
 }
 
 type shareAccessResponse struct {
-	ShareID   string    `json:"share_id"`
-	NoteID    string    `json:"note_id"`
-	Filename  string    `json:"filename"`
-	MimeType  string    `json:"mime_type"`
-	SizeBytes int64     `json:"size_bytes"`
-	Ciphertext string   `json:"ciphertext"`
-	Nonce     string    `json:"nonce"`
-	ExpiresAt time.Time `json:"expires_at"`
-	MaxViews  int       `json:"max_views"`
-	ViewCount int       `json:"view_count"`
+	ShareID    string    `json:"share_id"`
+	NoteID     string    `json:"note_id"`
+	Filename   string    `json:"filename"`
+	MimeType   string    `json:"mime_type"`
+	SizeBytes  int64     `json:"size_bytes"`
+	Ciphertext string    `json:"ciphertext"`
+	Nonce      string    `json:"nonce"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	MaxViews   int       `json:"max_views"`
+	ViewCount  int       `json:"view_count"`
 }
 
 func (s *Service) handleCreateShare(store storage.Store) http.HandlerFunc {

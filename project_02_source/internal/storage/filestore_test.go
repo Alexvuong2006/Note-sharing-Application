@@ -204,4 +204,3 @@ func TestFileStoreConcurrency(t *testing.T) {
 		t.Fatalf("expected 10 notes after concurrent writes, got %d (%v)", len(notes), err)
 	}
 }
-
