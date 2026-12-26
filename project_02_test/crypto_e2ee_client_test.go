@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -231,5 +232,34 @@ func TestEndToEndClientServerEncryptedNoteAndE2EEFlow(t *testing.T) {
 	itemsAfter, err := bob.ListInbox()
 	if err != nil || len(itemsAfter) != 0 {
 		t.Fatalf("expected empty inbox after receive+delete, got %+v (%v)", itemsAfter, err)
+	}
+}
+
+func TestClientLogoutRemovesSessionAndRevokesToken(t *testing.T) {
+	env := newTestEnv(t, 10)
+	c := clientapp.NewClient(env.ts.URL, t.TempDir())
+	c.KDFParams = clientapp.FastKDFParams()
+
+	if _, err := c.Register("alice", "short"); err == nil {
+		t.Fatal("expected the client to reject a password shorter than 8 characters")
+	}
+	if _, err := c.Register("alice", "AliceStrongPass2026!"); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if _, err := c.Login("alice", "WrongPassword2026!"); err == nil {
+		t.Fatal("expected login with a wrong password to fail")
+	}
+	sess, err := c.Login("alice", "AliceStrongPass2026!")
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if err := c.Logout(); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if _, err := c.ListNotes(); err == nil || !strings.Contains(err.Error(), "not logged in") {
+		t.Fatalf("expected no local session after logout, got %v", err)
+	}
+	if resp, _ := env.doJSON(t, http.MethodGet, "/api/me", sess.Token, nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("copied token still works after logout (%d)", resp.StatusCode)
 	}
 }

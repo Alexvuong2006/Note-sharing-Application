@@ -29,6 +29,9 @@ try {
     if ($draftEntries)     { throw "File zip van con chua thu muc nhap project_02_report/sections/" }
     if ($dataEntries)      { throw "File zip chua du lieu runtime server/client cam (data/, db.json, session.json...): $($dataEntries -join ', ')" }
     if ($secretEntries)    { throw "File zip chua tep cam (env/db/exe/key/wasm/wasm_exec.js): $($secretEntries -join ', ')" }
+    foreach ($required in @("project_02_source/README.md", "project_02_source/vendor/modules.txt", "project_02_test/vendor/modules.txt")) {
+        if ($normalized -notcontains $required) { throw "File zip thieu $required" }
+    }
     if (-not $webIndex -or -not $webShare -or -not $wasmMain) { throw "File zip thieu ma nguon Web/WASM bat buoc" }
 
     $size = (Get-Item $ZipPath).Length
@@ -42,6 +45,11 @@ Write-Host "`n=== 2. Giai nen sang thu muc sach, bien dich & chay test ===" -For
 $CleanDir = Join-Path ([System.IO.Path]::GetTempPath()) ("noteshare_verify_" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $CleanDir | Out-Null
 
+# Cam tai thu vien tu mang: ban nop phai tu bien dich duoc bang vendor/
+$OldGoProxy = $env:GOPROXY
+$OldGoFlags = $env:GOFLAGS
+$env:GOPROXY = "off"
+$env:GOFLAGS = "-mod=vendor"
 try {
     Expand-Archive -Path $ZipPath -DestinationPath $CleanDir -Force
 
@@ -81,5 +89,7 @@ try {
 
     Write-Host "`nKiem chung ban giai nen sach thanh cong 100%! San sang nop bai: $ZipPath" -ForegroundColor Green
 } finally {
+    $env:GOPROXY = $OldGoProxy
+    $env:GOFLAGS = $OldGoFlags
     Remove-Item -Recurse -Force $CleanDir -ErrorAction SilentlyContinue
 }

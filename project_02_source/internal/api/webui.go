@@ -183,4 +183,3 @@ func (u *WebUI) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /wasm/", serveAsset)
 	mux.Handle("GET /favicon.ico", serveAsset)
 }
-

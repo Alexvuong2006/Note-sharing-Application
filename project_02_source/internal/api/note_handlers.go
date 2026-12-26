@@ -262,4 +262,3 @@ func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request) {
 		"note_id": noteID,
 	})
 }
-

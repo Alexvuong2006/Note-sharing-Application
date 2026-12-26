@@ -362,4 +362,3 @@ func (s *Server) handleDeleteInboxItem(w http.ResponseWriter, r *http.Request) {
 		"message_id": msgID,
 	})
 }
-

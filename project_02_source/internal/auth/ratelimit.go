@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// LoginRateLimiter tracks failed authentication attempts in a sliding time window
+// LoginRateLimiter tracks authentication attempts in a sliding time window
 // to protect against brute-force password guessing.
 type LoginRateLimiter struct {
 	mu          sync.Mutex
@@ -42,44 +42,81 @@ func (l *LoginRateLimiter) SetClock(fn func() time.Time) {
 	}
 }
 
-// Allow checks whether key is currently permitted to attempt login.
-// If blocked, retryAfter indicates how long the caller must wait.
-func (l *LoginRateLimiter) Allow(key string) (bool, time.Duration) {
-	if key == "" {
-		return true, 0
-	}
+// Reserve atomically checks every key and, if all are under the limit, counts one attempt
+// against each of them. Counting before the (slow) credential check means parallel requests
+// cannot all slip through the same free slot. Empty keys are ignored.
+//
+// A failed attempt simply keeps its slot; call release when the attempt must not count
+// (successful login or internal error). If blocked, release is nil and retryAfter indicates
+// how long the caller must wait.
+func (l *LoginRateLimiter) Reserve(keys ...string) (release func(), retryAfter time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	now := l.now()
-	kept := l.pruneLocked(key, now)
-	if len(kept) < l.maxAttempts {
-		return true, 0
+	l.sweepLocked(now)
+
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		kept := l.pruneLocked(key, now)
+		if len(kept) < l.maxAttempts {
+			continue
+		}
+		wait := kept[0].Add(l.window).Sub(now)
+		if wait < time.Second {
+			wait = time.Second
+		}
+		if wait > retryAfter {
+			retryAfter = wait
+		}
 	}
-	retryAfter := kept[0].Add(l.window).Sub(now)
-	if retryAfter < time.Second {
-		retryAfter = time.Second
+	if retryAfter > 0 {
+		return nil, retryAfter
 	}
-	return false, retryAfter
+
+	for _, key := range keys {
+		if key != "" {
+			l.attempts[key] = append(l.attempts[key], now)
+		}
+	}
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			for _, key := range keys {
+				l.removeOneLocked(key, now)
+			}
+		})
+	}, 0
 }
 
-// RecordFailure records a failed login attempt for key.
-func (l *LoginRateLimiter) RecordFailure(key string) {
-	if key == "" {
+func (l *LoginRateLimiter) removeOneLocked(key string, at time.Time) {
+	ts := l.attempts[key]
+	for i, t := range ts {
+		if t.Equal(at) {
+			ts = append(ts[:i], ts[i+1:]...)
+			break
+		}
+	}
+	if len(ts) == 0 {
+		delete(l.attempts, key)
 		return
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.attempts[key] = ts
+}
 
-	now := l.now()
-	if l.lastSweep.IsZero() || now.Sub(l.lastSweep) >= l.window {
-		for k := range l.attempts {
-			l.pruneLocked(k, now)
-		}
-		l.lastSweep = now
+func (l *LoginRateLimiter) sweepLocked(now time.Time) {
+	if !l.lastSweep.IsZero() && now.Sub(l.lastSweep) < l.window {
+		return
 	}
-	kept := l.pruneLocked(key, now)
-	l.attempts[key] = append(kept, now)
+	for k := range l.attempts {
+		l.pruneLocked(k, now)
+	}
+	l.lastSweep = now
 }
 
 // Reset clears recorded failed attempts for key (e.g., after successful authentication).
@@ -111,4 +148,3 @@ func (l *LoginRateLimiter) pruneLocked(key string, now time.Time) []time.Time {
 	l.attempts[key] = kept
 	return kept
 }
-

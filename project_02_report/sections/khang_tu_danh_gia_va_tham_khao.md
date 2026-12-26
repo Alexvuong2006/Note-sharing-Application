@@ -14,22 +14,22 @@
 |---|---|---|---|
 | 1 | Kiến trúc Client–Server, hỗ trợ chạy cục bộ, mạng nội bộ (LAN) và Web SPA | **100%** | Máy chủ HTTP/HTTPS REST (`cmd/server`) hỗ trợ bind `0.0.0.0:8080`, tự biên dịch `noteshare_crypto.wasm` khi chạy từ mã nguồn sạch, phục vụ Web UI và máy khách CLI (`cmd/client`). |
 | 2 | Mã hóa phía máy khách (AES, mỗi ghi chú 1 khóa riêng) | **100%** | Cài đặt AES-256-GCM + AAD theo `note_id` (`internal/crypto`), bọc khóa `note_key` bằng `master_key` (Argon2id); kiểm chứng trực tiếp `blobs/*.bin` không chứa bản rõ. |
-| 3 | Xác thực người dùng & Quản lý phiên JWT | **100%** | Đăng ký/đăng nhập dùng Argon2id (`64 MiB, t=2, p=4`) + salt 16 B + HMAC-pepper, `DummyVerify`, rate limiting (`429` + `TRUSTED_PROXIES`), JWT HS256 ép chặt thuật toán & thời hạn. |
-| 4 | Mã hóa đầu-cuối E2EE giữa hai người dùng & Kiểm chứng khóa | **100%** | Ephemeral-Static X25519 + HKDF-SHA256 (`internal/e2ee`), xóa sạch khóa phiên khỏi RAM, kèm dấu vân tay 128-bit & mã **Safety Number** đối xứng chống MITM (ghim khóa TOFU trên cả CLI và Web). |
+| 3 | Xác thực người dùng & Quản lý phiên JWT | **100%** | Client chỉ gửi `auth_key` (HKDF từ `master_key`), không gửi mật khẩu; server băm bằng Argon2id (`64 MiB, t=2, p=4`) + salt 16 B + HMAC-pepper, `DummyVerify`, rate limiting (`429` + `TRUSTED_PROXIES`), JWT HS256 ép chặt thuật toán & thời hạn, thu hồi khi đăng xuất. |
+| 4 | Mã hóa đầu-cuối E2EE giữa hai người dùng & Kiểm chứng khóa | **100%** | Ephemeral-Static X25519 + HKDF-SHA256 (`internal/e2ee`), xóa sạch khóa phiên khỏi RAM, kèm dấu vân tay 128-bit & mã **Safety Number** đối xứng chống MITM (ghim khóa TOFU lâu dài trên cả CLI và Web). |
 | 5 | Kiểm soát truy cập tạm thời theo thời gian & metadata | **100%** | URL zero-knowledge `/s/{share_id}#k=...`, ký chống giả mạo HMAC-SHA256, đàm phán nội dung HTML/JSON không trừ oan lượt xem, kiểm soát `expires_at`, `max_views`, `require_auth`, `revoked`, và goroutine tự xóa dữ liệu hết hạn. |
-| 6 | Kiểm thử, CI/CD, hiệu năng & Báo cáo | **100%** | **32/32 unit test**, **17/17 integration test** (**49/49 PASS** với `-race`), GitHub Actions CI, GitHub Pages, 6 benchmark thực tế và báo cáo PDF 30 trang đầy đủ (không chèn mã nguồn). |
+| 6 | Kiểm thử, CI/CD, hiệu năng & Báo cáo | **100%** | **44/44 unit test**, **24/24 integration test** (**68/68 PASS** với `-race`), GitHub Actions CI, GitHub Pages, 6 benchmark thực tế và báo cáo PDF 30 trang đầy đủ (không chèn mã nguồn). |
 
 ### 7.2 Điểm mạnh, hạn chế và đánh giá chung của nhóm
 
 - **Điểm mạnh:**
   - Bảo đảm thực chất tính chất *Zero-Knowledge Server*: mọi khóa giải mã và khóa riêng chưa mã hóa không bao giờ rời khỏi máy khách dưới dạng rõ; đã xác minh tự động trực tiếp trên tệp lưu trữ máy chủ.
-  - Tối thiểu hóa bề mặt phụ thuộc: chỉ dùng 2 thư viện Go bên thứ ba uy tín (`golang.org/x/crypto`, `github.com/golang-jwt/jwt/v5`), biên dịch thuần Go không cần CGO trên Windows/Linux/macOS.
-  - Quy trình phát triển qua Pull Request và đánh giá mã nguồn chéo (15 PR trên GitHub kết hợp GitHub Actions CI `-race`) giúp phát hiện và khắc phục kịp thời các lỗi bảo mật tinh vi như rò rỉ JWT khi mở share URL khác nguồn gốc (*cross-origin*), hạ cấp xác minh khóa riêng lúc đăng nhập, tấn công MITM đổi khóa giữa bước kiểm tra và bước gửi E2EE, cũng như nén `gzip` động giảm 70,2% dung lượng truyền tải WASM.
+  - Tối thiểu hóa bề mặt phụ thuộc: chỉ dùng 3 thư viện ngoài thư viện chuẩn (`golang.org/x/crypto`, `golang.org/x/sys`, `github.com/golang-jwt/jwt/v5`), biên dịch thuần Go không cần CGO trên Windows/Linux/macOS.
+  - Quy trình phát triển qua Pull Request và đánh giá mã nguồn chéo (kết hợp GitHub Actions CI `-race`) giúp phát hiện và khắc phục kịp thời các lỗi bảo mật tinh vi như rò rỉ JWT khi mở share URL khác nguồn gốc (*cross-origin*), hạ cấp xác minh khóa riêng lúc đăng nhập, tấn công MITM đổi khóa giữa bước kiểm tra và bước gửi E2EE, cũng như nén `gzip` động giảm 70,2% dung lượng truyền tải WASM.
   - Có số liệu đo đạc benchmark thực nghiệm (AES-256-GCM đạt ~450–499 MB/s trên tệp 10 MiB; Argon2id ~177 ms/lượt), tương thích hai chiều tuyệt đối giữa CLI và giao diện Web SPA (Go WebAssembly chạy trong Web Worker), cùng kịch bản kiểm chứng đóng gói bản nộp sạch (`scripts/verify_package.ps1`).
 - **Hạn chế còn tồn tại:**
-  - Trong mô hình đe dọa máy chủ trung thực nhưng tò mò (*honest-but-curious*), máy chủ hoàn toàn mù nội dung; tuy nhiên trước máy chủ độc hại chủ động (*actively malicious server*), luồng đăng nhập bằng mật khẩu truyền thống và E2EE khóa tạm một chiều vẫn có giới hạn lý thuyết (đã phân tích hướng nâng cấp PAKE / Client Key Splitting và Authenticated E2EE tại Mục 6 và Phụ lục A.5).
+  - Trong mô hình đe dọa máy chủ trung thực nhưng tò mò (*honest-but-curious*), máy chủ hoàn toàn mù nội dung; tuy nhiên trước máy chủ độc hại chủ động (*actively malicious server*), vẫn còn giới hạn: máy chủ có thể dò mật khẩu yếu ngoại tuyến từ `auth_key`, giả mạo tên người gửi E2EE, hoặc phục vụ mã Web đã bị sửa (hướng nâng cấp PAKE và Authenticated E2EE nêu tại Mục 6 và Phụ lục A.5).
   - Tầng lưu trữ `FileStore` dùng tệp JSON nguyên tử phù hợp cho quy mô nhỏ đến trung bình; khi triển khai quy mô lớn cần chuyển sang SQLite/PostgreSQL thông qua giao diện `storage.Store` đã thiết kế sẵn.
-  - Thao tác nhập mật khẩu tương tác trên terminal CLI hiện chưa ẩn ký tự gõ (do tránh kéo thêm phụ thuộc `golang.org/x/term`; giao diện Web sử dụng `<input type="password">` chuẩn).
+  - E2EE dùng khóa tĩnh dài hạn của người nhận, nên chưa có forward secrecy nếu khóa riêng đó bị lộ.
 - **Đánh giá chung & mức độ đóng góp:** Nhóm 10 hoàn thành **100% các yêu cầu bắt buộc** và nhiều cơ chế phòng thủ chiều sâu (rate limiting, timing-attack mitigation, HMAC token signing, TLS fail-closed). Ba thành viên tham gia đồng đều ở cả khâu thiết kế, cài đặt, kiểm thử, review PR chéo và viết báo cáo (**33,3% / thành viên**).
 
 ---

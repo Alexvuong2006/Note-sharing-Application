@@ -25,13 +25,14 @@ type Argon2Config struct {
 
 // Config configures an instance of the Note-Sharing server application.
 type Config struct {
-	DataDir          string
-	AuthPepper       string
-	JWTSecret        string
-	JWTTTL           time.Duration
-	Argon2           *Argon2Config      // nil uses OWASP default (64 MiB, t=2, p=4)
+	DataDir              string
+	AuthPepper           string
+	JWTSecret            string
+	JWTTTL               time.Duration
+	Argon2               *Argon2Config      // nil uses the default (64 MiB, t=2, p=4)
 	LoginMaxAttempts     int                // <= 0 defaults to 5
 	LoginRateWindow      time.Duration      // <= 0 defaults to 1 minute
+	RegisterMaxPerMinute int                // registrations per client IP per minute; <= 0 defaults to 10
 	ShareRegistrar       api.ShareRegistrar // optional override; nil uses default internal/share service
 	ShareHMACSecret      string             // optional; derived from JWTSecret when empty
 	ShareCleanupInterval time.Duration      // > 0 starts background cleanup goroutine
@@ -98,6 +99,11 @@ func New(cfg Config) (*App, error) {
 
 	limiter := auth.NewLoginRateLimiter(cfg.LoginMaxAttempts, cfg.LoginRateWindow)
 	authSvc := auth.NewService(store, hasher, tokens, limiter)
+	registerMax := cfg.RegisterMaxPerMinute
+	if registerMax <= 0 {
+		registerMax = 10
+	}
+	authSvc.SetRegisterLimiter(auth.NewLoginRateLimiter(registerMax, time.Minute))
 
 	var shareSvc *share.Service
 	shareReg := cfg.ShareRegistrar

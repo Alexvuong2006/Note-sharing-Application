@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,7 +14,7 @@ var (
 	ErrInvalidInput       = errors.New("auth: invalid input")
 	ErrUsernameTaken      = errors.New("auth: username already exists")
 	ErrInvalidCredentials = errors.New("auth: invalid username or password")
-	ErrRateLimited        = errors.New("auth: too many failed login attempts")
+	ErrRateLimited        = errors.New("auth: too many attempts")
 )
 
 // RateLimitError wraps ErrRateLimited with a RetryAfter duration.
@@ -22,7 +23,7 @@ type RateLimitError struct {
 }
 
 func (e *RateLimitError) Error() string {
-	return fmt.Sprintf("too many failed login attempts; retry after %ds", int(e.RetryAfter.Seconds()))
+	return fmt.Sprintf("too many attempts; retry after %ds", int(e.RetryAfter.Seconds()))
 }
 
 func (e *RateLimitError) Unwrap() error {
@@ -32,7 +33,7 @@ func (e *RateLimitError) Unwrap() error {
 // RegisterInput contains validated fields for creating a user account.
 type RegisterInput struct {
 	Username            string
-	Password            string
+	AuthKey             string
 	KDFSalt             string
 	PublicKey           string
 	EncryptedPrivateKey string
@@ -41,7 +42,10 @@ type RegisterInput struct {
 // LoginInput contains credentials for user authentication.
 type LoginInput struct {
 	Username string
-	Password string
+	AuthKey  string
+	// LegacyPassword is only sent when the user explicitly asks to migrate an account created
+	// before auth_key existed. It is ignored for accounts already using auth_key.
+	LegacyPassword string
 }
 
 // LoginResult holds the issued JWT and safe user metadata returned upon login.
@@ -53,14 +57,18 @@ type LoginResult struct {
 
 // Service coordinates user registration, login, JWT management, and brute-force rate limiting.
 type Service struct {
-	store   storage.Store
-	hasher  *PasswordHasher
-	tokens  *TokenManager
-	limiter *LoginRateLimiter
+	store           storage.Store
+	hasher          *PasswordHasher
+	tokens          *TokenManager
+	limiter         *LoginRateLimiter
+	registerLimiter *LoginRateLimiter
 }
 
 // NewService creates an authentication service.
 func NewService(store storage.Store, hasher *PasswordHasher, tokens *TokenManager, limiter *LoginRateLimiter) *Service {
+	if tokens != nil {
+		tokens.SetRevocationList(store)
+	}
 	return &Service{
 		store:   store,
 		hasher:  hasher,
@@ -74,29 +82,54 @@ func (s *Service) Tokens() *TokenManager {
 	return s.tokens
 }
 
-// Register validates input, hashes the password with Argon2id + salt + pepper, and persists the user.
-func (s *Service) Register(in RegisterInput) (storage.User, error) {
+// SetRegisterLimiter limits how many registrations one client IP may submit per window.
+func (s *Service) SetRegisterLimiter(limiter *LoginRateLimiter) {
+	s.registerLimiter = limiter
+}
+
+// KDFSalt returns the salt a client needs to derive master_key and auth_key before logging in.
+// Unknown usernames get a stable fake salt instead of an error.
+func (s *Service) KDFSalt(username string) (string, error) {
+	username = strings.TrimSpace(username)
+	if err := ValidateUsername(username); err != nil {
+		return "", fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+	}
+	user, err := s.store.GetUserByUsername(username)
+	if errors.Is(err, storage.ErrNotFound) {
+		return s.hasher.FakeKDFSalt(username), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return user.KDFSalt, nil
+}
+
+// Logout revokes the presented token so it cannot be used again before it expires.
+func (s *Service) Logout(claims *Claims) error {
+	if claims == nil || claims.ID == "" || claims.ExpiresAt == nil {
+		return ErrInvalidToken
+	}
+	return s.store.RevokeToken(claims.ID, claims.ExpiresAt.Time)
+}
+
+// Register validates input, hashes auth_key with Argon2id + salt + pepper, and persists the user.
+func (s *Service) Register(in RegisterInput, clientIP string) (storage.User, error) {
 	username := strings.TrimSpace(in.Username)
 	if err := ValidateUsername(username); err != nil {
 		return storage.User{}, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
 	}
-	if err := ValidatePassword(in.Password); err != nil {
+	authKey, err := ValidateAuthKey(in.AuthKey)
+	if err != nil {
 		return storage.User{}, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
 	}
 
-	kdfSalt := strings.TrimSpace(in.KDFSalt)
-	if kdfSalt == "" {
-		generated, err := GenerateKDFSalt()
-		if err != nil {
-			return storage.User{}, fmt.Errorf("generate kdf_salt: %w", err)
-		}
-		kdfSalt = generated
-	} else {
-		raw, err := DecodeBase64Flexible(kdfSalt)
-		if err != nil || len(raw) < MinKDFSaltLen || len(raw) > MaxKDFSaltLen {
-			return storage.User{}, fmt.Errorf("%w: kdf_salt must be base64-encoded %d-%d bytes", ErrInvalidInput, MinKDFSaltLen, MaxKDFSaltLen)
-		}
+	// auth_key only makes sense together with the salt it was derived from.
+	saltRaw, err := DecodeBase64Flexible(strings.TrimSpace(in.KDFSalt))
+	if err != nil || len(saltRaw) < MinKDFSaltLen || len(saltRaw) > MaxKDFSaltLen {
+		return storage.User{}, fmt.Errorf("%w: kdf_salt must be base64-encoded %d-%d bytes", ErrInvalidInput, MinKDFSaltLen, MaxKDFSaltLen)
 	}
+	// Same encoding as FakeKDFSalt, so the format does not give away which users exist.
+	kdfSalt := base64.RawURLEncoding.EncodeToString(saltRaw)
 
 	pubKey := strings.TrimSpace(in.PublicKey)
 	if pubKey != "" {
@@ -114,12 +147,18 @@ func (s *Service) Register(in RegisterInput) (storage.User, error) {
 		}
 	}
 
+	if s.registerLimiter != nil && clientIP != "" {
+		if release, retry := s.registerLimiter.Reserve("register:" + clientIP); release == nil {
+			return storage.User{}, &RateLimitError{RetryAfter: retry}
+		}
+	}
+
 	userID, err := GenerateRandomID()
 	if err != nil {
 		return storage.User{}, fmt.Errorf("generate user id: %w", err)
 	}
 
-	pwHash, err := s.hasher.Hash(in.Password)
+	pwHash, err := s.hasher.Hash(authKey)
 	if err != nil {
 		return storage.User{}, fmt.Errorf("hash password: %w", err)
 	}
@@ -128,6 +167,7 @@ func (s *Service) Register(in RegisterInput) (storage.User, error) {
 		ID:                  userID,
 		Username:            username,
 		PasswordHash:        pwHash,
+		AuthScheme:          storage.AuthSchemeSplitKey,
 		KDFSalt:             kdfSalt,
 		PublicKey:           pubKey,
 		EncryptedPrivateKey: encPriv,
@@ -143,53 +183,85 @@ func (s *Service) Register(in RegisterInput) (storage.User, error) {
 	return user, nil
 }
 
-// Login authenticates a user with constant-time Argon2id verification and rate limiting.
-func (s *Service) Login(in LoginInput, clientIP string) (LoginResult, error) {
-	username := strings.TrimSpace(in.Username)
-	if username == "" || in.Password == "" {
-		return LoginResult{}, fmt.Errorf("%w: username and password are required", ErrInvalidInput)
+// reserveLogin counts one login attempt against the client IP and the username.
+func (s *Service) reserveLogin(username, clientIP string) (func(), error) {
+	if s.limiter == nil {
+		return func() {}, nil
 	}
-
 	ipKey := ""
 	if clientIP != "" {
 		ipKey = "ip:" + clientIP
 	}
-	userKey := "user:" + strings.ToLower(username)
+	release, retry := s.limiter.Reserve(ipKey, userLimiterKey(username))
+	if release == nil {
+		return nil, &RateLimitError{RetryAfter: retry}
+	}
+	return release, nil
+}
 
-	if s.limiter != nil {
-		if ok, retry := s.limiter.Allow(ipKey); !ok {
-			return LoginResult{}, &RateLimitError{RetryAfter: retry}
-		}
-		if ok, retry := s.limiter.Allow(userKey); !ok {
-			return LoginResult{}, &RateLimitError{RetryAfter: retry}
-		}
+func userLimiterKey(username string) string {
+	return "user:" + strings.ToLower(username)
+}
+
+// Login authenticates a user with constant-time Argon2id verification and rate limiting.
+func (s *Service) Login(in LoginInput, clientIP string) (LoginResult, error) {
+	username := strings.TrimSpace(in.Username)
+	if username == "" {
+		return LoginResult{}, fmt.Errorf("%w: username is required", ErrInvalidInput)
+	}
+	authKey, err := ValidateAuthKey(in.AuthKey)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+	}
+
+	release, err := s.reserveLogin(username, clientIP)
+	if err != nil {
+		return LoginResult{}, err
 	}
 
 	user, err := s.store.GetUserByUsername(username)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			// Equalize response timing to prevent username enumeration.
-			s.hasher.DummyVerify(in.Password)
-			if s.limiter != nil {
-				s.limiter.RecordFailure(ipKey)
-				s.limiter.RecordFailure(userKey)
+			if err := s.hasher.DummyVerify(authKey); errors.Is(err, ErrServerBusy) {
+				release()
+				return LoginResult{}, err
 			}
 			return LoginResult{}, ErrInvalidCredentials
 		}
+		release()
 		return LoginResult{}, err
 	}
 
-	ok, err := s.hasher.Verify(in.Password, user.PasswordHash)
+	migrating := user.AuthScheme == "" && in.LegacyPassword != ""
+	credential := authKey
+	if migrating {
+		credential = in.LegacyPassword
+	}
+
+	ok, err := s.hasher.Verify(credential, user.PasswordHash)
+	if errors.Is(err, ErrServerBusy) {
+		release()
+		return LoginResult{}, err
+	}
 	if err != nil || !ok {
-		if s.limiter != nil {
-			s.limiter.RecordFailure(ipKey)
-			s.limiter.RecordFailure(userKey)
-		}
 		return LoginResult{}, ErrInvalidCredentials
 	}
 
+	release()
 	if s.limiter != nil {
-		s.limiter.Reset(userKey)
+		s.limiter.Reset(userLimiterKey(username))
+	}
+
+	if migrating {
+		newHash, err := s.hasher.Hash(authKey)
+		if err != nil {
+			return LoginResult{}, err
+		}
+		user, err = s.store.UpdateUserCredential(user.ID, newHash, storage.AuthSchemeSplitKey)
+		if err != nil {
+			return LoginResult{}, err
+		}
 	}
 
 	token, exp, err := s.tokens.Issue(user.ID, user.Username)
@@ -205,7 +277,8 @@ func (s *Service) Login(in LoginInput, clientIP string) (LoginResult, error) {
 }
 
 // UpdateKeys validates and updates a user's X25519 public key and optional encrypted private key.
-func (s *Service) UpdateKeys(userID, publicKey, encryptedPrivateKey string) (storage.User, error) {
+// It requires auth_key again: a stolen JWT alone must not be enough to replace someone's identity key.
+func (s *Service) UpdateKeys(userID, authKey, publicKey, encryptedPrivateKey, clientIP string) (storage.User, error) {
 	pubKey := strings.TrimSpace(publicKey)
 	encPriv := strings.TrimSpace(encryptedPrivateKey)
 	if pubKey == "" && encPriv == "" {
@@ -223,5 +296,27 @@ func (s *Service) UpdateKeys(userID, publicKey, encryptedPrivateKey string) (sto
 			return storage.User{}, fmt.Errorf("%w: encrypted_private_key must be valid base64 (<= 4096 bytes)", ErrInvalidInput)
 		}
 	}
+
+	canonicalKey, err := ValidateAuthKey(authKey)
+	if err != nil {
+		return storage.User{}, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+	}
+	user, err := s.store.GetUserByID(userID)
+	if err != nil {
+		return storage.User{}, err
+	}
+	release, err := s.reserveLogin(user.Username, clientIP)
+	if err != nil {
+		return storage.User{}, err
+	}
+	ok, err := s.hasher.Verify(canonicalKey, user.PasswordHash)
+	if errors.Is(err, ErrServerBusy) {
+		release()
+		return storage.User{}, err
+	}
+	if err != nil || !ok {
+		return storage.User{}, ErrInvalidCredentials
+	}
+	release()
 	return s.store.UpdateUserKeys(userID, pubKey, encPriv)
 }

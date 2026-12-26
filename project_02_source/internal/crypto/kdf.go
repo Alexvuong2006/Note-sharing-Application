@@ -1,7 +1,9 @@
 package crypto
 
 import (
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -17,6 +19,10 @@ const (
 	MaxKDFSaltSize = 64
 	// MasterKeySize is the derived 256-bit master key length in bytes.
 	MasterKeySize = KeySize
+	// AuthKeySize is the length of the login credential derived from master_key.
+	AuthKeySize = 32
+
+	authKeyInfo = "noteshare:auth-key:v1"
 )
 
 // KDFParams configures Argon2id parameters for deriving a client's master_key from their password.
@@ -27,7 +33,7 @@ type KDFParams struct {
 	KeyLength   uint32
 }
 
-// DefaultKDFParams returns OWASP-recommended Argon2id parameters (64 MiB, t=2, p=4, 32-byte key).
+// DefaultKDFParams returns Argon2id parameters above the OWASP minimum (64 MiB, t=2, p=4, 32-byte key).
 func DefaultKDFParams() KDFParams {
 	return KDFParams{
 		Memory:      64 * 1024,
@@ -69,6 +75,20 @@ func DeriveMasterKey(password string, salt []byte, params KDFParams) ([]byte, er
 // DeriveMasterKeyDefault derives a 256-bit master_key using DefaultKDFParams.
 func DeriveMasterKeyDefault(password string, salt []byte) ([]byte, error) {
 	return DeriveMasterKey(password, salt, DefaultKDFParams())
+}
+
+// DeriveAuthKey derives the login credential sent to the server from master_key using HKDF-SHA256.
+// HKDF is one-way, so the server can verify auth_key without being able to recover master_key;
+// neither the password nor master_key ever leaves the client.
+func DeriveAuthKey(masterKey []byte) ([]byte, error) {
+	if len(masterKey) != MasterKeySize {
+		return nil, ErrInvalidKeySize
+	}
+	authKey, err := hkdf.Key(sha256.New, masterKey, nil, authKeyInfo, AuthKeySize)
+	if err != nil {
+		return nil, fmt.Errorf("crypto: derive auth_key: %w", err)
+	}
+	return authKey, nil
 }
 
 // WrapKey encrypts a 256-bit note_key under masterKey using AES-256-GCM with optional AAD.

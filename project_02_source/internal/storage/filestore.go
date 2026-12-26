@@ -21,6 +21,8 @@ type dbSnapshot struct {
 	Notes  map[string]Note         `json:"notes"`
 	Shares map[string]Share        `json:"shares"`
 	Inbox  map[string]InboxMessage `json:"inbox"`
+
+	RevokedTokens map[string]time.Time `json:"revoked_tokens,omitempty"`
 }
 
 // FileStore is a concurrency-safe, zero-CGO persistent store backed by an atomically
@@ -37,6 +39,7 @@ type FileStore struct {
 	notes       map[string]Note
 	shares      map[string]Share
 	inbox       map[string]InboxMessage
+	revoked     map[string]time.Time // JWT ID -> token expiry
 }
 
 // NewFileStore initializes or loads a FileStore under dataDir.
@@ -63,6 +66,7 @@ func NewFileStore(dataDir string) (*FileStore, error) {
 		notes:       make(map[string]Note),
 		shares:      make(map[string]Share),
 		inbox:       make(map[string]InboxMessage),
+		revoked:     make(map[string]time.Time),
 	}
 
 	if err := fs.load(); err != nil {
@@ -114,6 +118,9 @@ func (fs *FileStore) load() error {
 	if snap.Inbox != nil {
 		fs.inbox = snap.Inbox
 	}
+	if snap.RevokedTokens != nil {
+		fs.revoked = snap.RevokedTokens
+	}
 	return nil
 }
 
@@ -125,6 +132,8 @@ func (fs *FileStore) persistLocked() error {
 		Notes:  fs.notes,
 		Shares: fs.shares,
 		Inbox:  fs.inbox,
+
+		RevokedTokens: fs.revoked,
 	}
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
@@ -262,6 +271,78 @@ func (fs *FileStore) UpdateUserKeys(userID, publicKey, encryptedPrivateKey strin
 		return User{}, err
 	}
 	return u, nil
+}
+
+// UpdateUserCredential replaces the stored credential hash and its scheme.
+func (fs *FileStore) UpdateUserCredential(userID, passwordHash, authScheme string) (User, error) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+
+	u, ok := fs.users[userID]
+	if !ok {
+		return User{}, ErrNotFound
+	}
+	prev := u
+	u.PasswordHash = passwordHash
+	u.AuthScheme = authScheme
+	fs.users[userID] = u
+
+	if err := fs.persistLocked(); err != nil {
+		fs.users[userID] = prev
+		return User{}, err
+	}
+	return u, nil
+}
+
+// --- Revoked tokens ---
+
+// RevokeToken records a JWT ID as revoked until expiresAt. It is persisted so that a server
+// restart does not bring a logged-out session back to life.
+func (fs *FileStore) RevokeToken(jti string, expiresAt time.Time) error {
+	if err := validateID(jti); err != nil {
+		return err
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+
+	if _, exists := fs.revoked[jti]; exists {
+		return nil
+	}
+	// Stays revoked in memory even if persisting fails: failing closed is safer here.
+	fs.revoked[jti] = expiresAt.UTC()
+	return fs.persistLocked()
+}
+
+// IsTokenRevoked reports whether a JWT ID was revoked by a logout.
+func (fs *FileStore) IsTokenRevoked(jti string) bool {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	_, ok := fs.revoked[jti]
+	return ok
+}
+
+// PurgeExpiredTokenRevocations drops entries whose token has expired on its own.
+func (fs *FileStore) PurgeExpiredTokenRevocations(now time.Time) (int, error) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+
+	removed := make(map[string]time.Time)
+	for jti, exp := range fs.revoked {
+		if !now.Before(exp) {
+			removed[jti] = exp
+			delete(fs.revoked, jti)
+		}
+	}
+	if len(removed) == 0 {
+		return 0, nil
+	}
+	if err := fs.persistLocked(); err != nil {
+		for jti, exp := range removed {
+			fs.revoked[jti] = exp
+		}
+		return 0, err
+	}
+	return len(removed), nil
 }
 
 // --- Notes ---
@@ -713,4 +794,3 @@ func (fs *FileStore) PurgeExpiredInbox(now time.Time) (int, error) {
 	}
 	return len(removed), nil
 }
-

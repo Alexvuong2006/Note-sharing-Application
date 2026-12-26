@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,35 +149,62 @@ func TestLoginRateLimiterWindowAndReset(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	limiter.SetClock(func() time.Time { return now })
 
+	allowed := func(keys ...string) bool {
+		release, _ := limiter.Reserve(keys...)
+		return release != nil
+	}
+
 	for i := 0; i < 3; i++ {
-		if ok, _ := limiter.Allow("user:alice"); !ok {
+		if !allowed("user:alice") {
 			t.Fatalf("attempt %d should be allowed", i+1)
 		}
-		limiter.RecordFailure("user:alice")
 	}
-	if ok, retry := limiter.Allow("user:alice"); ok || retry <= 0 {
-		t.Fatalf("expected block after 3 failures, got ok=%v retry=%v", ok, retry)
+	if release, retry := limiter.Reserve("user:alice"); release != nil || retry <= 0 {
+		t.Fatalf("expected block after 3 attempts, got allowed=%v retry=%v", release != nil, retry)
+	}
+	// One blocked key blocks the whole reservation and must not consume the other key's slots.
+	if allowed("ip:10.0.0.9", "user:alice") {
+		t.Fatal("expected reservation to fail when one key is blocked")
+	}
+	limiter.mu.Lock()
+	ipAttempts := len(limiter.attempts["ip:10.0.0.9"])
+	limiter.mu.Unlock()
+	if ipAttempts != 0 {
+		t.Fatalf("blocked reservation consumed %d slots of another key", ipAttempts)
 	}
 
 	// Advancing past window unblocks.
 	now = now.Add(61 * time.Second)
-	if ok, _ := limiter.Allow("user:alice"); !ok {
+	if !allowed("user:alice") {
 		t.Fatal("expected allow after sliding window expired")
 	}
 
-	// Reset clears failures immediately.
-	limiter.RecordFailure("user:bob")
-	limiter.RecordFailure("user:bob")
-	limiter.RecordFailure("user:bob")
+	// Releasing gives the slot back, but only once.
+	first, _ := limiter.Reserve("user:carol")
+	allowed("user:carol")
+	allowed("user:carol")
+	first()
+	first()
+	if !allowed("user:carol") {
+		t.Fatal("expected a released slot to be reusable")
+	}
+	if allowed("user:carol") {
+		t.Fatal("releasing twice must not free two slots")
+	}
+
+	// Reset clears attempts immediately.
+	for i := 0; i < 3; i++ {
+		allowed("user:bob")
+	}
 	limiter.Reset("user:bob")
-	if ok, _ := limiter.Allow("user:bob"); !ok {
+	if !allowed("user:bob") {
 		t.Fatal("expected allow after Reset")
 	}
 
 	// Periodic sweep evicts expired entries from other keys.
-	limiter.RecordFailure("ip:10.0.0.1")
+	allowed("ip:10.0.0.1")
 	now = now.Add(2 * time.Minute)
-	limiter.RecordFailure("ip:10.0.0.2")
+	allowed("ip:10.0.0.2")
 	limiter.mu.Lock()
 	_, staleStillPresent := limiter.attempts["ip:10.0.0.1"]
 	limiter.mu.Unlock()
@@ -184,54 +213,159 @@ func TestLoginRateLimiterWindowAndReset(t *testing.T) {
 	}
 }
 
-func TestAuthServiceRegisterAndLogin(t *testing.T) {
+func randomKeyB64(t *testing.T, n int) string {
+	t.Helper()
+	raw := make([]byte, n)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func newTestService(t *testing.T, maxAttempts int) (*Service, *storage.FileStore) {
+	t.Helper()
 	store, err := storage.NewFileStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewFileStore: %v", err)
 	}
-	hasher, _ := NewPasswordHasher("test-pepper-at-least-16-bytes!", testArgonParams())
-	tokens, _ := NewTokenManager("test-jwt-secret-at-least-32-bytes-long!", time.Hour)
-	limiter := NewLoginRateLimiter(3, time.Minute)
-	svc := NewService(store, hasher, tokens, limiter)
+	hasher, err := NewPasswordHasher("test-pepper-at-least-16-bytes!", testArgonParams())
+	if err != nil {
+		t.Fatalf("NewPasswordHasher: %v", err)
+	}
+	tokens, err := NewTokenManager("test-jwt-secret-at-least-32-bytes-long!", time.Hour)
+	if err != nil {
+		t.Fatalf("NewTokenManager: %v", err)
+	}
+	return NewService(store, hasher, tokens, NewLoginRateLimiter(maxAttempts, time.Minute)), store
+}
 
-	pubRaw := make([]byte, 32)
-	_, _ = rand.Read(pubRaw)
-	pubB64 := base64.RawURLEncoding.EncodeToString(pubRaw)
+func TestAuthServiceRegisterAndLogin(t *testing.T) {
+	svc, _ := newTestService(t, 3)
+	authKey, wrongKey := randomKeyB64(t, 32), randomKeyB64(t, 32)
+	salt, pubB64 := randomKeyB64(t, 16), randomKeyB64(t, 32)
 
-	// Invalid public key length rejected.
-	if _, err := svc.Register(RegisterInput{
-		Username:  "alice",
-		Password:  "StrongPass123!",
-		PublicKey: base64.RawURLEncoding.EncodeToString([]byte("too-short")),
-	}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput for bad public_key, got %v", err)
+	bad := []struct {
+		name string
+		in   RegisterInput
+	}{
+		{"short public key", RegisterInput{Username: "alice", AuthKey: authKey, KDFSalt: salt, PublicKey: randomKeyB64(t, 9)}},
+		{"raw password instead of auth_key", RegisterInput{Username: "alice", AuthKey: "StrongPass123!", KDFSalt: salt}},
+		{"missing salt", RegisterInput{Username: "alice", AuthKey: authKey}},
+	}
+	for _, tc := range bad {
+		if _, err := svc.Register(tc.in, ""); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("%s: expected ErrInvalidInput, got %v", tc.name, err)
+		}
 	}
 
-	user, err := svc.Register(RegisterInput{
-		Username:  "alice",
-		Password:  "StrongPass123!",
-		PublicKey: pubB64,
-	})
+	user, err := svc.Register(RegisterInput{Username: "alice", AuthKey: authKey, KDFSalt: salt, PublicKey: pubB64}, "")
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	if user.KDFSalt == "" || user.PublicKey != pubB64 {
+	if user.KDFSalt != salt || user.PublicKey != pubB64 {
 		t.Fatalf("unexpected registered user: %+v", user)
 	}
 
 	// Duplicate username rejected.
-	if _, err := svc.Register(RegisterInput{Username: "ALICE", Password: "AnotherPassword123!"}); !errors.Is(err, ErrUsernameTaken) {
+	if _, err := svc.Register(RegisterInput{Username: "ALICE", AuthKey: wrongKey, KDFSalt: salt}, ""); !errors.Is(err, ErrUsernameTaken) {
 		t.Fatalf("expected ErrUsernameTaken, got %v", err)
 	}
 
-	// 3 wrong passwords trigger rate limit on 4th attempt.
+	// Successful logins do not count towards the limit.
+	for i := 0; i < 5; i++ {
+		if _, err := svc.Login(LoginInput{Username: "alice", AuthKey: authKey}, "127.0.0.1"); err != nil {
+			t.Fatalf("valid login %d: %v", i+1, err)
+		}
+	}
+	// 3 wrong keys trigger rate limit on 4th attempt.
 	for i := 0; i < 3; i++ {
-		if _, err := svc.Login(LoginInput{Username: "alice", Password: "WrongPassword!"}, "127.0.0.1"); !errors.Is(err, ErrInvalidCredentials) {
+		if _, err := svc.Login(LoginInput{Username: "alice", AuthKey: wrongKey}, "127.0.0.1"); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatalf("expected ErrInvalidCredentials on attempt %d, got %v", i+1, err)
 		}
 	}
-	if _, err := svc.Login(LoginInput{Username: "alice", Password: "StrongPass123!"}, "127.0.0.1"); !errors.Is(err, ErrRateLimited) {
+	if _, err := svc.Login(LoginInput{Username: "alice", AuthKey: authKey}, "127.0.0.1"); !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("expected ErrRateLimited, got %v", err)
 	}
 }
 
+func TestParallelLoginsCannotBypassRateLimit(t *testing.T) {
+	const maxAttempts, requests = 3, 30
+	svc, _ := newTestService(t, maxAttempts)
+	if _, err := svc.Register(RegisterInput{Username: "alice", AuthKey: randomKeyB64(t, 32), KDFSalt: randomKeyB64(t, 16)}, ""); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	wrongKey := randomKeyB64(t, 32)
+
+	var checked, limited atomic.Int32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < requests; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := svc.Login(LoginInput{Username: "alice", AuthKey: wrongKey}, "127.0.0.1")
+			switch {
+			case errors.Is(err, ErrInvalidCredentials):
+				checked.Add(1)
+			case errors.Is(err, ErrRateLimited):
+				limited.Add(1)
+			default:
+				t.Errorf("unexpected login result: %v", err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if checked.Load() != maxAttempts || limited.Load() != requests-maxAttempts {
+		t.Fatalf("checked=%d limited=%d, want %d and %d", checked.Load(), limited.Load(), maxAttempts, requests-maxAttempts)
+	}
+}
+
+func TestHasherRefusesWorkWhenAllSlotsAreBusy(t *testing.T) {
+	h, err := NewPasswordHasher("test-pepper-at-least-16-bytes!", testArgonParams())
+	if err != nil {
+		t.Fatalf("NewPasswordHasher: %v", err)
+	}
+	h.queueWait = 10 * time.Millisecond
+	for i := 0; i < maxConcurrentHashes; i++ {
+		h.slots <- struct{}{}
+	}
+	if _, err := h.Hash("credential"); !errors.Is(err, ErrServerBusy) {
+		t.Fatalf("expected ErrServerBusy, got %v", err)
+	}
+	<-h.slots
+	if _, err := h.Hash("credential"); err != nil {
+		t.Fatalf("expected Hash to work once a slot is free, got %v", err)
+	}
+}
+
+func TestLegacyAccountMigratesOnlyOnRequest(t *testing.T) {
+	svc, store := newTestService(t, 10)
+	const password = "OldPassword2026!"
+	legacyHash, err := svc.hasher.Hash(password)
+	if err != nil {
+		t.Fatalf("Hash: %v", err)
+	}
+	if err := store.CreateUser(storage.User{ID: "u1", Username: "old", PasswordHash: legacyHash, KDFSalt: randomKeyB64(t, 16)}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	authKey := randomKeyB64(t, 32)
+
+	if _, err := svc.Login(LoginInput{Username: "old", AuthKey: authKey}, ""); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected a normal login to fail before migration, got %v", err)
+	}
+	if _, err := svc.Login(LoginInput{Username: "old", AuthKey: authKey, LegacyPassword: "wrong"}, ""); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected migration with a wrong password to fail, got %v", err)
+	}
+	if _, err := svc.Login(LoginInput{Username: "old", AuthKey: authKey, LegacyPassword: password}, ""); err != nil {
+		t.Fatalf("migration login: %v", err)
+	}
+	if _, err := svc.Login(LoginInput{Username: "old", AuthKey: authKey}, ""); err != nil {
+		t.Fatalf("login with auth_key after migration: %v", err)
+	}
+	// Once migrated, the old password no longer works as a credential.
+	if _, err := svc.Login(LoginInput{Username: "old", AuthKey: randomKeyB64(t, 32), LegacyPassword: password}, ""); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected the raw password to be useless after migration, got %v", err)
+	}
+}

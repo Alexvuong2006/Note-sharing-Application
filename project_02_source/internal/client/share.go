@@ -6,8 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -170,22 +168,14 @@ func (c *Client) OpenShareURLBytes(rawURL string) (string, string, []byte, error
 // OpenShareURL fetches, decrypts, and writes a shared note to outPath
 // (or to the note's original filename in the current working directory if outPath is empty).
 func (c *Client) OpenShareURL(rawURL, outPath string) (string, error) {
+	// Check first: opening the link may use up one of its limited views.
+	if err := c.prepareOutputPath(outPath); err != nil {
+		return "", err
+	}
 	noteID, filename, _, plaintext, err := c.openShareURLBytes(rawURL)
 	if err != nil {
 		return "", err
 	}
 	defer appcrypto.ZeroBytes(plaintext)
-
-	if strings.TrimSpace(outPath) == "" {
-		outPath = sanitizeOutputFilename(filename, noteID)
-	}
-	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", fmt.Errorf("client: create output dir: %w", err)
-		}
-	}
-	if err := os.WriteFile(outPath, plaintext, 0o600); err != nil {
-		return "", fmt.Errorf("client: write shared file %s: %w", outPath, err)
-	}
-	return outPath, nil
+	return c.writeOutput(outPath, filename, noteID, plaintext)
 }

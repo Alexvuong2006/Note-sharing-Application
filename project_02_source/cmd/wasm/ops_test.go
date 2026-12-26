@@ -31,6 +31,12 @@ func TestWasmOpsNoteEncryptDecryptAndShareUnwrap(t *testing.T) {
 		t.Fatalf("derive good mk: %v", err)
 	}
 
+	// Logging in later must reproduce the auth_key sent at registration.
+	authKey, err := DeriveAuthKeyB64(goodMK)
+	if err != nil || authKey != reg.AuthKey {
+		t.Fatalf("auth_key mismatch between registration and login: %q vs %q (%v)", authKey, reg.AuthKey, err)
+	}
+
 	plaintext := []byte("WebAssembly AES-256-GCM note compatible with CLI!")
 	enc, err := EncryptNote(goodMK, "", plaintext)
 	if err != nil {

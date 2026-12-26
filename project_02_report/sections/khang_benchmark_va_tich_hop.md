@@ -41,7 +41,7 @@
 
 ## 2. Kết quả kiểm thử tích hợp end-to-end bằng tệp thực thi thật (`server.exe` & `client.exe`)
 
-Ngoài bộ kiểm thử tự động trong bộ nhớ (**32/32 unit test** tại `project_02_source` và **17/17 integration test** tại `project_02_test`, tổng cộng **49/49 PASS** kể cả với cờ `-race`), nhóm đã biên dịch ra hai tệp thực thi độc lập (`bin/server.exe` và `bin/client.exe`), khởi chạy máy chủ thực tế trên cổng TCP nội bộ (`127.0.0.1:18089`) và kiểm chứng toàn bộ 8 kịch bản nghiệp vụ liên hoàn:
+Ngoài bộ kiểm thử tự động trong bộ nhớ (**44/44 unit test** tại `project_02_source` và **24/24 integration test** tại `project_02_test`, tổng cộng **68/68 PASS** kể cả với cờ `-race`), nhóm đã biên dịch ra hai tệp thực thi độc lập (`bin/server.exe` và `bin/client.exe`), khởi chạy máy chủ thực tế trên cổng TCP nội bộ (`127.0.0.1:18089`) và kiểm chứng toàn bộ 8 kịch bản nghiệp vụ liên hoàn:
 
 | Bước | Kịch bản kiểm thử thực tế qua CLI | Kết quả xác minh | Trạng thái |
 |---|---|---|---|
