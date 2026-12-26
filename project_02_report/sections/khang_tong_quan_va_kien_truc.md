@@ -11,11 +11,11 @@
 
 ### 1.1 Mục tiêu ứng dụng
 
-Ứng dụng **Note-Sharing Application** là nền tảng chia sẻ ghi chú bảo mật theo mô hình **Client–Server**, hoạt động trên cùng một máy (`localhost`) hoặc trong mạng nội bộ (LAN). Trong thiết kế của ứng dụng, một "ghi chú" có thể là bất kỳ tập tin nào (`.txt`, `.pdf`, `.docx`, …) với kích thước tối đa mặc định 20 MiB.
+Ứng dụng **Note-Sharing Application** là nền tảng chia sẻ ghi chú bảo mật theo mô hình **Client–Server**, hoạt động trên cùng một máy (`localhost`) hoặc trong mạng nội bộ (LAN). Trong thiết kế của ứng dụng, một "ghi chú" có thể là bất kỳ tập tin nào (`.txt`, `.pdf`, `.docx`, …) với kích thước tối đa khoảng 14 MiB (giới hạn 20 MiB áp dụng cho gói JSON, trong đó Base64 làm dữ liệu to thêm 1/3).
 
 Ứng dụng giải quyết bài toán cốt lõi: **người dùng cần lưu trữ và chia sẻ tài liệu nhạy cảm qua một máy chủ trung gian nhưng không tin tưởng hoàn toàn vào máy chủ đó**. Cụ thể, hệ thống kết hợp đồng thời bốn lớp bảo mật:
 
-1. **Xác thực người dùng an toàn:** Đăng ký và đăng nhập bằng mật khẩu; máy chủ băm mật khẩu bằng **Argon2id** kết hợp **salt ngẫu nhiên riêng từng tài khoản** và **pepper bí mật của máy chủ**; duy trì phiên làm việc bằng **JWT (HS256)** có thời hạn.
+1. **Xác thực người dùng an toàn:** Đăng ký và đăng nhập bằng mật khẩu, nhưng mật khẩu không rời khỏi máy khách: máy chủ chỉ nhận khóa đăng nhập `auth_key` dẫn xuất từ mật khẩu và băm khóa này bằng **Argon2id** kết hợp **salt ngẫu nhiên riêng từng tài khoản** và **pepper bí mật của máy chủ**; duy trì phiên làm việc bằng **JWT (HS256)** có thời hạn.
 2. **Mã hóa phía máy khách (Client-side Encryption):** Ghi chú được mã hóa bằng **AES-256-GCM** ngay trên máy khách trước khi tải lên máy chủ, mỗi ghi chú dùng một khóa đối xứng riêng (`note_key`) được bọc bằng khóa chủ (`master_key`) dẫn xuất từ mật khẩu người dùng. Máy chủ chỉ lưu bản mã và khóa đã bọc, không thể giải mã nội dung gốc.
 3. **Chia sẻ tạm thời có kiểm soát thời gian truy cập:** Hỗ trợ tạo liên kết URL duy nhất kèm siêu dữ liệu kiểm soát truy cập (thời gian hết hạn, giới hạn lượt xem, trạng thái thu hồi, tùy chọn yêu cầu đăng nhập). Khóa giải mã đặt trong phần fragment (`#k=...`) của URL nên không truyền lên máy chủ.
 4. **Mã hóa đầu-cuối (End-to-End Encryption – E2EE):** Cho phép chia sẻ trực tiếp ghi chú giữa hai người dùng thông qua trao đổi khóa **Diffie-Hellman (X25519)** với cặp khóa tạm thời (*ephemeral key pair*) kết hợp **HKDF-SHA256** để tạo khóa phiên duy nhất; khóa phiên bị hủy ngay sau khi sử dụng.
@@ -56,8 +56,8 @@
 
 Kiến trúc hệ thống được xây dựng theo bốn nguyên tắc cốt lõi:
 
-- **Máy chủ không biết nội dung (*Zero-Knowledge Server*):** Mọi thao tác mã hóa/giải mã dữ liệu ghi chú, dẫn xuất `master_key`, bọc/mở khóa `note_key` và trao đổi khóa X25519 đều thực hiện hoàn toàn trên máy khách. Máy chủ không bao giờ nhận mật khẩu dưới dạng lưu trữ rõ, không nhận khóa giải mã ghi chú và không giữ khóa bí mật X25519 chưa mã hóa.
-- **Phòng thủ theo chiều sâu (*Defense-in-Depth*):** Mật khẩu được bảo vệ đồng thời bằng thuật toán tốn bộ nhớ Argon2id, salt ngẫu nhiên 128-bit riêng cho mỗi bản ghi và pepper nằm ngoài cơ sở dữ liệu; lớp truyền tải có thể bật TLS; lớp HTTP giới hạn kích thước request body, từ chối trường JSON lạ và áp dụng rate limiting chống vét cạn.
+- **Máy chủ không biết nội dung (*Zero-Knowledge Server*):** Mọi thao tác mã hóa/giải mã dữ liệu ghi chú, dẫn xuất `master_key`, bọc/mở khóa `note_key` và trao đổi khóa X25519 đều thực hiện hoàn toàn trên máy khách. Máy chủ không nhận mật khẩu, không nhận khóa giải mã ghi chú và không giữ khóa bí mật X25519 chưa mã hóa. Máy chủ vẫn biết siêu dữ liệu: tên tệp, kích thước, thời điểm và ai gửi cho ai. Với giao diện Web, người dùng còn phải tin máy chủ phục vụ đúng mã JavaScript/WASM.
+- **Phòng thủ theo chiều sâu (*Defense-in-Depth*):** Khóa đăng nhập được bảo vệ đồng thời bằng thuật toán tốn bộ nhớ Argon2id, salt ngẫu nhiên 128-bit riêng cho mỗi bản ghi và pepper nằm ngoài cơ sở dữ liệu; lớp truyền tải có thể bật TLS; lớp HTTP giới hạn kích thước request body, từ chối trường JSON lạ và áp dụng rate limiting chống vét cạn.
 - **Tách biệt rõ trách nhiệm giữa các phân hệ:** Mã nguồn được tổ chức thành các gói độc lập (`storage`, `auth`, `api`, `share`, `crypto`, `e2ee`, `client`) giao tiếp qua giao diện rõ ràng (`Store`, `ShareRegistrar`, `serverapp.App`), giúp các thành viên phát triển song song, dễ kiểm thử độc lập bằng `httptest` và dễ thay thế tầng lưu trữ khi cần.
 - **An toàn mặc định (*Fail-Closed*):** Máy chủ từ chối khởi động nếu thiếu `AUTH_PEPPER`/`JWT_SECRET` hoặc độ dài khóa yếu; middleware JWT kiểm tra tường minh thuật toán `HS256` (loại bỏ lỗ hổng `alg: none` và thuật toán nhầm lẫn); mọi mã định danh tệp đều được kiểm tra biểu thức chính quy để chặn tuyệt đối tấn công *path traversal*.
 
@@ -103,12 +103,12 @@ flowchart LR
 | Thành phần | Vị trí | Nhiệm vụ chính |
 |---|---|---|
 | **HTTP Server & Bootstrap** | `cmd/server`, `pkg/serverapp` | Nạp cấu hình từ biến môi trường, khởi tạo các dịch vụ, thiết lập timeout HTTP, hỗ trợ TLS và tắt máy chủ an toàn (*graceful shutdown*) khi nhận tín hiệu dừng. Đồng thời xuất giao diện `serverapp.App` để bộ kiểm thử tích hợp khởi tạo máy chủ bằng `httptest`. |
-| **Tầng API & Middleware** | `internal/api` | Định tuyến các endpoint REST (`/api/register`, `/api/login`, `/api/me`, `/api/notes`, `/api/users/{username}/pubkey`, `/api/inbox`), kiểm tra định dạng JSON nghiêm ngặt, giới hạn kích thước gói tin (1 MiB cho auth, 20 MiB cho ghi chú), xác thực JWT và kiểm tra quyền sở hữu tài nguyên. Cung cấp giao diện `ShareRegistrar` để gắn phân hệ chia sẻ URL. |
-| **Tầng Xác thực** | `internal/auth` | Băm mật khẩu theo chuẩn PHC (`Argon2id` với `m=65536 KiB, t=2, p=4`, salt 16 byte, pepper tiền xử lý bằng `HMAC-SHA256`), kiểm tra mật khẩu thời gian hằng, cấp và xác minh JWT `HS256`, cùng bộ giới hạn tốc độ đăng nhập trượt theo thời gian. |
+| **Tầng API & Middleware** | `internal/api` | Định tuyến các endpoint REST (`/api/register`, `/api/prelogin`, `/api/login`, `/api/logout`, `/api/me`, `/api/notes`, `/api/users/{username}/pubkey`, `/api/inbox`), kiểm tra định dạng JSON nghiêm ngặt, giới hạn kích thước gói tin (1 MiB cho auth, 20 MiB cho ghi chú), xác thực JWT và kiểm tra quyền sở hữu tài nguyên. Cung cấp giao diện `ShareRegistrar` để gắn phân hệ chia sẻ URL. |
+| **Tầng Xác thực** | `internal/auth` | Băm khóa đăng nhập `auth_key` theo chuẩn PHC (`Argon2id` với `m=65536 KiB, t=2, p=4`, salt 16 byte, pepper tiền xử lý bằng `HMAC-SHA256`), kiểm tra mật khẩu thời gian hằng, cấp và xác minh JWT `HS256`, thu hồi JWT khi đăng xuất, giới hạn tốc độ đăng nhập/đăng ký theo cửa sổ trượt (đếm trước khi băm nên yêu cầu song song không lách được) và giới hạn 4 lượt Argon2id chạy đồng thời để bộ nhớ không vượt quá khoảng 256 MiB. |
 | **Tầng Lưu trữ** | `internal/storage` | Quản lý bốn tập thực thể (`users`, `notes`, `shares`, `inbox`) với cơ chế khóa đọc/ghi (`sync.RWMutex`). Siêu dữ liệu được ghi nguyên tử vào `db.json` (tệp tạm → `fsync` → đổi tên) và tách riêng bản mã nhị phân ra thư mục `blobs/` và `inbox/` nhằm tránh làm phình tệp siêu dữ liệu khi tải tệp lớn. |
 
 **Mô hình dữ liệu logic:**
-- **`users`**: `id`, `username` (duy nhất không phân biệt hoa/thường), `password_hash` (chuỗi PHC Argon2id), `kdf_salt`, `public_key` (X25519 32 byte), `encrypted_private_key` (tùy chọn), `created_at`.
+- **`users`**: `id`, `username` (duy nhất không phân biệt hoa/thường), `password_hash` (chuỗi PHC Argon2id của `auth_key`), `auth_scheme`, `kdf_salt`, `public_key` (X25519 32 byte), `encrypted_private_key` (tùy chọn), `created_at`.
 - **`notes`**: `id`, `owner_id`, `filename`, `mime_type`, `nonce` (12 byte), `wrapped_key`, `wrapped_key_nonce` (12 byte), `size_bytes`, `created_at`, `updated_at` (bản mã lưu ở `blobs/<note_id>.bin`).
 - **`shares`**: `id`, `note_id`, `owner_id`, `expires_at`, `max_views`, `view_count`, `require_auth`, `revoked`, `token_hmac`, `created_at` (tự động xóa theo tầng khi ghi chú cha bị xóa).
 - **`inbox`**: `id`, `sender_id`, `sender_username`, `recipient_id`, `recipient_username`, `note_id`, `filename`, `mime_type`, `ephemeral_public_key`, `encrypted_note_key`, `key_nonce`, `nonce`, `size_bytes`, `expires_at`, `created_at` (bản mã lưu ở `inbox/<message_id>.bin`).
@@ -128,17 +128,18 @@ sequenceDiagram
     User->>Client: Nhập username, password
     Client->>Client: Sinh kdf_salt ngẫu nhiên (16B)
     Client->>Client: Dẫn xuất master_key = Argon2id(password, kdf_salt)
+    Client->>Client: auth_key = HKDF-SHA256(master_key, "noteshare:auth-key:v1")
     Client->>Client: Sinh cặp khóa X25519; mã hóa priv_key bằng master_key
-    Client->>API: POST /api/register (username, password, kdf_salt, pub_key, enc_priv_key)
-    API->>Auth: Kiểm tra hợp lệ đầu vào (độ dài, ký tự, 32B pub_key)
-    Auth->>Auth: input = HMAC-SHA256(AUTH_PEPPER, password)
+    Client->>API: POST /api/register (username, auth_key, kdf_salt, pub_key, enc_priv_key)
+    API->>Auth: Kiểm tra hợp lệ đầu vào (32B auth_key, 32B pub_key, kdf_salt)
+    Auth->>Auth: input = HMAC-SHA256(AUTH_PEPPER, auth_key)
     Auth->>Auth: hash = Argon2id(input, random_salt_16B) -> chuỗi PHC
     Auth->>Store: Lưu User (kiểm tra trùng username không phân biệt hoa/thường)
     alt Username đã tồn tại
         Store-->>API: ErrAlreadyExists
         API-->>Client: 409 Conflict (USERNAME_TAKEN)
     else Thành công
-        Store-->>API: User đã lưu (không lưu mật khẩu rõ)
+        Store-->>API: User đã lưu (không nhận mật khẩu)
         API-->>Client: 201 Created (user_id, username, kdf_salt, pub_key)
     end
 ```
@@ -155,24 +156,25 @@ sequenceDiagram
     participant Store as FileStore
 
     User->>Client: Nhập username, password
-    Client->>API: POST /api/login (username, password)
-    API->>Limiter: Kiểm tra giới hạn theo IP và username
-    alt Vượt quá số lần sai cho phép
+    Client->>API: POST /api/prelogin (username)
+    API-->>Client: kdf_salt (salt giả ổn định nếu username không tồn tại)
+    Client->>Client: master_key = Argon2id(password, kdf_salt); auth_key = HKDF(master_key)
+    Client->>API: POST /api/login (username, auth_key)
+    API->>Limiter: Giữ trước một lượt theo IP và username
+    alt Vượt quá số lượt cho phép
         Limiter-->>API: Từ chối + RetryAfter
         API-->>Client: 429 Too Many Requests (header Retry-After)
     else Được phép
         API->>Store: Tìm User theo username
         alt Không tìm thấy User
             Auth->>Auth: Chạy DummyVerify Argon2id (cân bằng thời gian)
-            Auth->>Limiter: Ghi nhận lần sai
             API-->>Client: 401 Unauthorized (INVALID_CREDENTIALS)
         else Tìm thấy User
             Auth->>Auth: Tính lại Argon2id với AUTH_PEPPER và so sánh constant-time
-            alt Sai mật khẩu
-                Auth->>Limiter: Ghi nhận lần sai
+            alt Sai auth_key (lượt đã giữ được tính là một lần sai)
                 API-->>Client: 401 Unauthorized (INVALID_CREDENTIALS)
-            else Đúng mật khẩu
-                Auth->>Limiter: Xóa bộ đếm sai của username
+            else Đúng auth_key
+                Auth->>Limiter: Trả lại lượt đã giữ và xóa bộ đếm của username
                 Auth->>Auth: Ký JWT HS256 (sub, usr, iss, iat, exp, jti)
                 API-->>Client: 200 OK (token, expires_at, user metadata)
             end
@@ -182,7 +184,7 @@ sequenceDiagram
     Note over Client,API: Truy cập API ghi chú sau khi đăng nhập
     Client->>API: GET /api/notes (Authorization: Bearer JWT)
     API->>Auth: Xác minh chữ ký HS256, issuer, hạn sử dụng exp
-    alt Token thiếu / sai chữ ký / sai thuật toán / hết hạn
+    alt Token thiếu / sai chữ ký / sai thuật toán / hết hạn / đã đăng xuất
         API-->>Client: 401 Unauthorized
     else Token hợp lệ
         API->>Store: Truy vấn ghi chú theo owner_id = claims.sub
@@ -217,7 +219,8 @@ sequenceDiagram
     Bob->>Server: GET /api/inbox và GET /api/inbox/{message_id}
     Server-->>Bob: Trả về gói tin mã hóa (chỉ Bob mới được truy cập)
     Bob->>Bob: shared = X25519(bob_priv, eph_pub); session_key = HKDF(shared)
-    Bob->>Bob: Giải mã và hủy session_key ngay sau khi dùng
+    Bob->>Bob: Kiểm tra message_id đúng với gói đã yêu cầu
+    Bob->>Bob: Giải mã, hủy session_key và ghi tệp xuống đĩa
     Bob->>Server: DELETE /api/inbox/{message_id}
 ```
 
@@ -233,7 +236,7 @@ Toàn bộ hệ thống sử dụng tối thiểu thư viện bên thứ ba (ch�
 | **`golang.org/x/crypto`** (`argon2`) | `v0.59.0` | Thuật toán băm mật khẩu Argon2id (RFC 9106) | Gói mở rộng chính thức của dự án Go; Argon2id là thuật toán được OWASP khuyến nghị hàng đầu cho lưu trữ mật khẩu nhờ khả năng chống vét cạn bằng GPU/ASIC. |
 | **`github.com/golang-jwt/jwt/v5`** | `v5.4.0` | Khởi tạo và xác minh phiên JWT (RFC 7519, HS256) | Thư viện JWT phổ biến và được duy trì tích cực nhất của Go; v5 bổ sung tùy chọn kiểm tra chặt danh sách thuật toán hợp lệ (`WithValidMethods`) và bắt buộc kiểm tra thời hạn (`WithExpirationRequired`). |
 
-*(Ghi chú: Gói phụ thuộc gián tiếp `golang.org/x/sys v0.50.0` được nạp tự động bởi `golang.org/x/crypto` cho lời gọi hệ thống cấp thấp.)*
+*(Ghi chú: `golang.org/x/sys v0.50.0` được `golang.org/x/crypto` dùng cho lời gọi hệ thống cấp thấp, đồng thời được CLI dùng trực tiếp để ẩn ký tự khi nhập mật khẩu.)*
 
 ---
 
