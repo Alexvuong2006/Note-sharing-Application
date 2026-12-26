@@ -87,6 +87,11 @@ func TestCLIAndWebBidirectionalCryptoAndE2EECompatibility(t *testing.T) {
 	}
 	defer clientapp.ZeroBytes(aliceMK)
 
+	aliceAuthKey, err := clientapp.DeriveAuthKey(aliceMK)
+	if err != nil {
+		t.Fatalf("DeriveAuthKey Alice: %v", err)
+	}
+
 	alicePriv, err := clientapp.GenerateIdentityKeyPair()
 	if err != nil {
 		t.Fatalf("GenerateIdentityKeyPair Alice: %v", err)
@@ -98,7 +103,7 @@ func TestCLIAndWebBidirectionalCryptoAndE2EECompatibility(t *testing.T) {
 
 	resp, regBody := env.doJSON(t, http.MethodPost, "/api/register", "", map[string]any{
 		"username":              "alice",
-		"password":              alicePassword,
+		"auth_key":              base64.RawURLEncoding.EncodeToString(aliceAuthKey),
 		"kdf_salt":              base64.RawURLEncoding.EncodeToString(aliceSalt),
 		"public_key":            base64.RawURLEncoding.EncodeToString(alicePriv.PublicKey().Bytes()),
 		"encrypted_private_key": base64.StdEncoding.EncodeToString(aliceSealedPriv),

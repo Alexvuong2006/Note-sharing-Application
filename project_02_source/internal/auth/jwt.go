@@ -24,11 +24,17 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
+// RevocationList tells whether a JWT ID was revoked before its natural expiry.
+type RevocationList interface {
+	IsTokenRevoked(jti string) bool
+}
+
 // TokenManager issues and validates HS256 JSON Web Tokens.
 type TokenManager struct {
-	secret []byte
-	ttl    time.Duration
-	now    func() time.Time
+	secret  []byte
+	ttl     time.Duration
+	now     func() time.Time
+	revoked RevocationList
 }
 
 // NewTokenManager constructs a TokenManager with a signing secret (>= 32 bytes) and token TTL.
@@ -51,6 +57,11 @@ func (tm *TokenManager) SetClock(fn func() time.Time) {
 	if fn != nil {
 		tm.now = fn
 	}
+}
+
+// SetRevocationList makes Verify reject tokens found in list.
+func (tm *TokenManager) SetRevocationList(list RevocationList) {
+	tm.revoked = list
 }
 
 // Issue creates a signed HS256 JWT for the given user.
@@ -111,7 +122,10 @@ func (tm *TokenManager) Verify(tokenStr string) (*Claims, error) {
 	if err != nil || !parsed.Valid {
 		return nil, ErrInvalidToken
 	}
-	if claims.Subject == "" || claims.Username == "" {
+	if claims.Subject == "" || claims.Username == "" || claims.ID == "" {
+		return nil, ErrInvalidToken
+	}
+	if tm.revoked != nil && tm.revoked.IsTokenRevoked(claims.ID) {
 		return nil, ErrInvalidToken
 	}
 	return claims, nil

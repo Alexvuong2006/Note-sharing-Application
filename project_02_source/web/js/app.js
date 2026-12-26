@@ -9,6 +9,7 @@
 
   const MAX_FILE_BYTES = 14 * 1024 * 1024; // ~14 MiB raw fits safely inside 20 MiB base64 JSON limit
   const THEME_KEY = "noteshare_theme";
+  const PEER_PINS_KEY = "noteshare_peer_pins";
 
   // Hook registry for Manh's share_ui.js (W-H1..W-H3)
   const Hooks = (global.NoteShareHooks = global.NoteShareHooks || {
@@ -24,21 +25,66 @@
     e2eeSource: "file",
     wasmReady: false,
     ownFingerprint: "",
-    verifiedPeerKeys: new Map(),
   };
 
   function $(id) {
     return document.getElementById(id);
   }
 
+  // Same rules as sanitizeOutputFilename in the CLI (internal/client/output.go).
   function sanitizeFilename(name, fallback) {
-    const normalized = String(name || "").trim().replace(/\\/g, "/");
-    const parts = normalized.split("/");
-    const base = (parts[parts.length - 1] || "").trim();
-    if (!base || base === "." || base === "..") {
+    const parts = String(name || "").trim().replace(/\\/g, "/").split("/");
+    const base = parts[parts.length - 1]
+      .replace(/[\p{Cc}\p{Cf}\uFFFD]/gu, "")
+      .replace(/[<>:"|?*]/g, "_")
+      .replace(/[. ]+$/, "")
+      .trim();
+    if (!base.replace(/_/g, "")) {
       return fallback || "note.bin";
     }
+    if (/^(con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])\s*(\.|$)/i.test(base)) {
+      return "_" + base;
+    }
     return base;
+  }
+
+  // --- Pinned peer keys (trust on first use) ---
+  // Public keys only, kept in localStorage so a key change is still noticed after a reload.
+  // Entries are separated by server and by local account.
+  function peerPinKey(peer) {
+    const sess = API.loadSession();
+    const origin = new URL(API.getServerURL()).origin;
+    return [origin, (sess && sess.username ? sess.username : "").toLowerCase(), peer.toLowerCase()].join("|");
+  }
+
+  function loadPeerPins() {
+    const raw = localStorage.getItem(PEER_PINS_KEY);
+    if (raw === null) return {};
+    let pins = null;
+    try {
+      pins = JSON.parse(raw);
+    } catch (_) {
+      pins = null;
+    }
+    if (!pins || typeof pins !== "object" || Array.isArray(pins)) {
+      // Treating this as "no pins" would silently switch off key-change detection.
+      throw new Error(
+        `Danh sách khóa đã ghim (${PEER_PINS_KEY}) trong trình duyệt bị hỏng. Hãy xóa mục này rồi đối chiếu lại Safety Number.`
+      );
+    }
+    return pins;
+  }
+
+  function getPeerPin(peer) {
+    const pins = loadPeerPins();
+    const key = peerPinKey(peer);
+    return Object.prototype.hasOwnProperty.call(pins, key) ? pins[key] : null;
+  }
+
+  function savePeerPin(peer, publicKey, fingerprint) {
+    const pins = loadPeerPins();
+    pins[peerPinKey(peer)] = { public_key: publicKey, fingerprint };
+    localStorage.setItem(PEER_PINS_KEY, JSON.stringify(pins));
   }
 
   function formatBytes(n) {
@@ -75,7 +121,8 @@
     }
   }
 
-  function showBanner(message, kind) {
+  // action is optional: { label, onClick } adds a button next to the message.
+  function showBanner(message, kind, action) {
     const container = $("banner-container");
     if (!container) return;
     const div = document.createElement("div");
@@ -84,6 +131,18 @@
     const span = document.createElement("span");
     span.textContent = message;
     div.appendChild(span);
+
+    if (action) {
+      const actionBtn = document.createElement("button");
+      actionBtn.type = "button";
+      actionBtn.className = "btn btn-xs btn-primary";
+      actionBtn.textContent = action.label;
+      actionBtn.addEventListener("click", () => {
+        div.remove();
+        action.onClick();
+      });
+      div.appendChild(actionBtn);
+    }
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
@@ -319,7 +378,6 @@
       state.notes = [];
       state.inbox = [];
       state.ownFingerprint = "";
-      state.verifiedPeerKeys.clear();
       $("inbox-count-badge").classList.add("hidden");
       const ownFpEl = $("own-key-fingerprint");
       if (ownFpEl) ownFpEl.textContent = "—";
@@ -368,14 +426,19 @@
 
       const btn = $("btn-login-submit");
       btn.disabled = true;
-      setBusy(true, "Đang xác thực đăng nhập...");
+      setBusy(true, "Đang dẫn xuất khóa Argon2id & xác thực đăng nhập...");
       try {
-        const res = await API.login(username, password);
-        let verifiedPubKey = res.user.public_key || "";
+        const pre = await API.prelogin(username);
+        const masterKey = await Crypto.deriveMasterKey(password, pre.kdf_salt);
+        const authKey = await Crypto.deriveAuthKey(masterKey);
+        const res = await API.login(username, authKey);
+        if (res.user.kdf_salt !== pre.kdf_salt) {
+          throw new Error("Máy chủ trả về kdf_salt khác nhau trước và sau khi đăng nhập.");
+        }
+        let verifiedPubKey = "";
         let verifiedFP = "";
         if (res.user.encrypted_private_key) {
           setBusy(true, "Đang mở khóa riêng X25519 & xác minh khóa công khai...");
-          const masterKey = await Crypto.deriveMasterKey(password, res.user.kdf_salt);
           const verified = await Crypto.verifyOwnPublicKey(
             masterKey,
             res.user.username,
@@ -384,6 +447,8 @@
           );
           verifiedPubKey = verified.public_key;
           verifiedFP = verified.fingerprint;
+        } else if (res.user.public_key) {
+          throw new Error("Cảnh báo MITM: máy chủ trả về public_key nhưng thiếu khóa riêng đã mã hóa để kiểm chứng.");
         }
         API.saveSession({
           server_url: API.getServerURL(),
@@ -397,13 +462,12 @@
           encrypted_private_key: res.user.encrypted_private_key || "",
         });
         state.ownFingerprint = verifiedFP;
-        state.verifiedPeerKeys.clear();
         $("login-password").value = "";
         clearBanner();
         syncAuthUI();
       } catch (err) {
         if (err.status === 429 && err.retryAfter) {
-          errEl.textContent = `Quá nhiều lần đăng nhập sai. Vui lòng thử lại sau ${err.retryAfter} giây.`;
+          errEl.textContent = `Quá nhiều lần thử đăng nhập. Vui lòng thử lại sau ${err.retryAfter} giây.`;
         } else {
           errEl.textContent = err.message || "Đăng nhập thất bại.";
         }
@@ -446,7 +510,7 @@
         const material = await Crypto.generateRegistrationMaterial(username, password);
         const regRes = await API.register({
           username,
-          password,
+          auth_key: material.auth_key,
           kdf_salt: material.kdf_salt,
           public_key: material.public_key,
           encrypted_private_key: material.encrypted_private_key,
@@ -468,10 +532,22 @@
       }
     });
 
-    $("btn-logout").addEventListener("click", () => {
+    $("btn-logout").addEventListener("click", async () => {
+      let revokeError = null;
+      try {
+        await API.logout();
+      } catch (err) {
+        if (err.status !== 401) revokeError = err;
+      }
       API.clearSession();
       clearBanner();
       syncAuthUI();
+      if (revokeError) {
+        showBanner(
+          `Đã đăng xuất trên trình duyệt nhưng máy chủ chưa thu hồi được token: ${revokeError.message}`,
+          "warn"
+        );
+      }
     });
   }
 
@@ -623,7 +699,7 @@
       ]);
       const plain = await Crypto.decryptNote(
         masterKey,
-        full.note_id,
+        note.note_id,
         full.ciphertext,
         full.nonce,
         full.wrapped_key,
@@ -888,23 +964,30 @@
         Crypto.deriveMasterKey(password, sess.kdf_salt),
       ]);
 
-      const plain = await Crypto.decryptE2EE(masterKey, sess.username, encPriv, fullMsg);
+      const plain = await Crypto.decryptE2EE(
+        masterKey,
+        sess.username,
+        encPriv,
+        item.message_id,
+        fullMsg
+      );
       try {
         triggerDownload(plain, fullMsg.filename, fullMsg.mime_type);
       } finally {
         Crypto.zeroBytes(plain);
       }
 
-      if (!keepOnServer) {
-        await API.deleteInboxItem(item.message_id);
+      if (keepOnServer) {
+        showBanner(`Đã giải mã tệp "${fullMsg.filename}" (vẫn giữ bản mã trên máy chủ).`, "ok");
+      } else {
+        // A page cannot tell whether the browser really saved the file (the user may cancel the
+        // dialog or the disk may be full), so the only copy is deleted after the user confirms.
+        showBanner(
+          `Đã giải mã "${fullMsg.filename}". Hãy kiểm tra tệp đã được lưu rồi mới xóa bản mã trên máy chủ.`,
+          "ok",
+          { label: "Đã lưu, xóa trên máy chủ", onClick: () => deleteInboxItem(item) }
+        );
       }
-      await refreshInbox();
-      showBanner(
-        keepOnServer
-          ? `Đã giải mã tệp "${fullMsg.filename}" (vẫn giữ bản mã trên máy chủ).`
-          : `Đã giải mã tệp "${fullMsg.filename}" và tự động xóa khỏi hộp thư máy chủ.`,
-        "ok"
-      );
     } catch (err) {
       showBanner(`Giải mã E2EE thất bại: ${err.message}`, "err");
     } finally {
@@ -916,6 +999,10 @@
     if (!window.confirm(`Xóa gói tin E2EE "${item.filename}" từ "${item.sender_username}"?`)) {
       return;
     }
+    await deleteInboxItem(item);
+  }
+
+  async function deleteInboxItem(item) {
     setBusy(true, "Đang xóa gói tin E2EE...");
     try {
       await API.deleteInboxItem(item.message_id);
@@ -1014,8 +1101,7 @@
             sess.verified_fingerprint && sess.public_key
               ? await Crypto.safetyNumber(sess.public_key, pubRes.public_key)
               : "Chưa xác minh khóa cá nhân (đăng nhập lại)";
-          const normRecipient = recipient.toLowerCase();
-          const existingPin = state.verifiedPeerKeys.get(normRecipient);
+          const existingPin = getPeerPin(recipient);
           if (existingPin && existingPin.public_key !== pubRes.public_key) {
             const warnMsg =
               `CẢNH BÁO KEY CHANGED cho "${pubRes.username || recipient}"!\n` +
@@ -1028,12 +1114,7 @@
               return;
             }
           }
-          state.verifiedPeerKeys.set(normRecipient, {
-            username: pubRes.username || recipient,
-            public_key: pubRes.public_key,
-            fingerprint: peerFP,
-            safety_number: safetyNum,
-          });
+          savePeerPin(recipient, pubRes.public_key, peerFP);
           $("e2ee-peer-fp-user").textContent = pubRes.username || recipient;
           $("e2ee-peer-fp-val").textContent = peerFP;
           $("e2ee-safety-num-val").textContent = safetyNum;
@@ -1100,7 +1181,7 @@
           ]);
           plainBytes = await Crypto.decryptNote(
             masterKey,
-            full.note_id,
+            noteID,
             full.ciphertext,
             full.nonce,
             full.wrapped_key,
@@ -1108,21 +1189,25 @@
           );
           filename = full.filename;
           mimeType = full.mime_type || "application/octet-stream";
-          sourceNoteID = full.note_id;
+          sourceNoteID = noteID;
         }
 
         let env;
+        let newPeerFP = "";
         try {
           setBusy(true, `Đang tra cứu khóa X25519 của "${recipient}" & mã hóa E2EE...`);
           const pubRes = await API.getUserPubKey(recipient);
-          const pinned = state.verifiedPeerKeys.get(recipient.toLowerCase());
+          const pinned = getPeerPin(recipient);
           if (pinned && pubRes.public_key !== pinned.public_key) {
             throw new Error(
               `CẢNH BÁO MITM: Khóa công khai của "${recipient}" từ máy chủ đã thay đổi so với khóa đã kiểm tra (${pinned.fingerprint}). Đã hủy gửi để bảo vệ dữ liệu!`
             );
           }
-          const targetPubKey = pinned ? pinned.public_key : pubRes.public_key;
-          env = await Crypto.encryptE2EE(targetPubKey, "", plainBytes);
+          if (!pinned) {
+            newPeerFP = await Crypto.keyFingerprint(pubRes.public_key);
+            savePeerPin(recipient, pubRes.public_key, newPeerFP);
+          }
+          env = await Crypto.encryptE2EE(pubRes.public_key, "", plainBytes);
         } finally {
           Crypto.zeroBytes(plainBytes);
         }
@@ -1146,8 +1231,11 @@
         const sent = await API.sendInbox(payload);
         $("e2ee-file-input").value = "";
         showBanner(
-          `Đã gửi E2EE "${filename}" tới "${sent.recipient_username}" (message_id: ${sent.message_id}).`,
-          "ok"
+          `Đã gửi E2EE "${filename}" tới "${sent.recipient_username}" (message_id: ${sent.message_id}).` +
+            (newPeerFP
+              ? ` Đây là lần đầu gửi cho người này: khóa ${newPeerFP} đã được ghim nhưng chưa đối chiếu. Hãy so Safety Number qua kênh khác.`
+              : ""),
+          newPeerFP ? "warn" : "ok"
         );
       } catch (err) {
         errEl.textContent = err.message || "Gửi E2EE thất bại.";

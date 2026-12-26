@@ -23,6 +23,9 @@ var (
 	ErrInvalidKeySize   = appcrypto.ErrInvalidKeySize
 	ErrInvalidNonceSize = appcrypto.ErrInvalidNonceSize
 	ErrInvalidEnvelope  = e2ee.ErrInvalidEnvelope
+
+	ErrOutputExists         = client.ErrOutputExists
+	ErrServerCopyNotDeleted = client.ErrServerCopyNotDeleted
 )
 
 type (
@@ -70,6 +73,7 @@ func DecryptToFile(key, nonce, ct, aad []byte, outPath string) error {
 func DeriveMasterKey(password string, salt []byte, p KDFParams) ([]byte, error) {
 	return appcrypto.DeriveMasterKey(password, salt, p)
 }
+func DeriveAuthKey(masterKey []byte) ([]byte, error) { return appcrypto.DeriveAuthKey(masterKey) }
 func WrapKey(masterKey, noteKey, aad []byte) ([]byte, []byte, error) {
 	return appcrypto.WrapKey(masterKey, noteKey, aad)
 }

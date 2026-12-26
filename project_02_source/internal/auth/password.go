@@ -12,18 +12,26 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
 
 const (
 	MinPepperLen   = 16
-	MinPasswordLen = 8
-	MaxPasswordLen = 128
 	X25519KeyBytes = 32
 	MinKDFSaltLen  = 16
 	MaxKDFSaltLen  = 64
+	AuthKeyBytes   = 32
+
+	// maxConcurrentHashes bounds Argon2id memory use to 4 x 64 MiB however many requests arrive.
+	maxConcurrentHashes = 4
+	// hashQueueTimeout is how long a request may wait for a free Argon2id slot.
+	hashQueueTimeout = 10 * time.Second
 )
+
+// ErrServerBusy is returned when no Argon2id slot frees up within hashQueueTimeout.
+var ErrServerBusy = errors.New("auth: server is busy, try again later")
 
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{3,32}$`)
 
@@ -36,7 +44,7 @@ type Argon2Params struct {
 	KeyLength   uint32
 }
 
-// DefaultArgon2Params returns OWASP-recommended Argon2id parameters (64 MiB, t=2, p=4).
+// DefaultArgon2Params returns Argon2id parameters above the OWASP minimum (64 MiB, t=2, p=4).
 func DefaultArgon2Params() Argon2Params {
 	return Argon2Params{
 		Memory:      64 * 1024,
@@ -53,6 +61,8 @@ type PasswordHasher struct {
 	pepper    []byte
 	params    Argon2Params
 	dummyHash string
+	slots     chan struct{}
+	queueWait time.Duration
 }
 
 // NewPasswordHasher creates a PasswordHasher with the given pepper and Argon2id parameters.
@@ -65,8 +75,10 @@ func NewPasswordHasher(pepper string, params Argon2Params) (*PasswordHasher, err
 	}
 
 	h := &PasswordHasher{
-		pepper: append([]byte(nil), []byte(pepper)...),
-		params: params,
+		pepper:    append([]byte(nil), []byte(pepper)...),
+		params:    params,
+		slots:     make(chan struct{}, maxConcurrentHashes),
+		queueWait: hashQueueTimeout,
 	}
 	// Precompute a dummy PHC hash so login attempts for unknown users spend comparable CPU time.
 	dummy, err := h.Hash("dummy-timing-equalizer-password")
@@ -75,6 +87,28 @@ func NewPasswordHasher(pepper string, params Argon2Params) (*PasswordHasher, err
 	}
 	h.dummyHash = dummy
 	return h, nil
+}
+
+// idKey runs Argon2id while holding one of the limited concurrency slots.
+func (h *PasswordHasher) idKey(input, salt []byte, p Argon2Params) ([]byte, error) {
+	timer := time.NewTimer(h.queueWait)
+	defer timer.Stop()
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	case <-timer.C:
+		return nil, ErrServerBusy
+	}
+	return argon2.IDKey(input, salt, p.Iterations, p.Memory, p.Parallelism, p.KeyLength), nil
+}
+
+// FakeKDFSalt returns a stable, unpredictable salt for a username that does not exist, so the
+// pre-login endpoint does not reveal which accounts are registered.
+func (h *PasswordHasher) FakeKDFSalt(username string) string {
+	mac := hmac.New(sha256.New, h.pepper)
+	mac.Write([]byte("noteshare-fake-kdf-salt-v1:"))
+	mac.Write([]byte(strings.ToLower(username)))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:MinKDFSaltLen])
 }
 
 // pepperedInput derives a fixed-length domain-separated key input using HMAC-SHA256(pepper, password).
@@ -96,7 +130,10 @@ func (h *PasswordHasher) Hash(password string) (string, error) {
 	input := h.pepperedInput(password)
 	defer zeroBytes(input)
 
-	derived := argon2.IDKey(input, salt, h.params.Iterations, h.params.Memory, h.params.Parallelism, h.params.KeyLength)
+	derived, err := h.idKey(input, salt, h.params)
+	if err != nil {
+		return "", err
+	}
 	defer zeroBytes(derived)
 
 	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
@@ -115,7 +152,10 @@ func (h *PasswordHasher) Verify(password, encodedHash string) (bool, error) {
 	input := h.pepperedInput(password)
 	defer zeroBytes(input)
 
-	computed := argon2.IDKey(input, salt, params.Iterations, params.Memory, params.Parallelism, params.KeyLength)
+	computed, err := h.idKey(input, salt, params)
+	if err != nil {
+		return false, err
+	}
 	defer zeroBytes(computed)
 
 	if subtle.ConstantTimeCompare(computed, expectedHash) == 1 {
@@ -126,8 +166,9 @@ func (h *PasswordHasher) Verify(password, encodedHash string) (bool, error) {
 
 // DummyVerify runs an Argon2id verification against a precomputed dummy hash
 // to mitigate username-enumeration timing attacks.
-func (h *PasswordHasher) DummyVerify(password string) {
-	_, _ = h.Verify(password, h.dummyHash)
+func (h *PasswordHasher) DummyVerify(password string) error {
+	_, err := h.Verify(password, h.dummyHash)
+	return err
 }
 
 func decodePHCHash(encoded string) (Argon2Params, []byte, []byte, error) {
@@ -199,15 +240,15 @@ func ValidateUsername(username string) error {
 	return nil
 }
 
-// ValidatePassword enforces minimum and maximum password length.
-func ValidatePassword(password string) error {
-	if len(password) < MinPasswordLen {
-		return fmt.Errorf("password must be at least %d characters", MinPasswordLen)
+// ValidateAuthKey checks that a login credential is a base64-encoded 32-byte auth_key and returns
+// its canonical encoding. Password length rules are enforced on the client, because the server
+// never receives the password.
+func ValidateAuthKey(authKey string) (string, error) {
+	raw, err := DecodeBase64Flexible(strings.TrimSpace(authKey))
+	if err != nil || len(raw) != AuthKeyBytes {
+		return "", fmt.Errorf("auth_key must be a base64-encoded %d-byte key derived on the client", AuthKeyBytes)
 	}
-	if len(password) > MaxPasswordLen {
-		return fmt.Errorf("password must be at most %d characters", MaxPasswordLen)
-	}
-	return nil
+	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
 // DecodeBase64Flexible decodes standard, URL, padded, or raw base64 strings.

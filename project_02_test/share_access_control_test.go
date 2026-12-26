@@ -2,6 +2,7 @@ package noteshare_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -283,12 +284,135 @@ func TestShareAutoCleanupDeletesExpiredLinks(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if !env.app.HasShare(sh.ShareID) {
-			// Purged from store! Opening now returns 404 SHARE_NOT_FOUND.
+			// The record is gone, but the signed ID proves the link existed: still 410, not 404.
 			_, _, _, openErr := alice.OpenShareURLBytes(sh.ShareURL)
-			assertAPIErrorStatus(t, openErr, http.StatusNotFound, "SHARE_NOT_FOUND")
+			assertAPIErrorStatus(t, openErr, http.StatusGone, "SHARE_GONE")
 			return
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("expected share %q to be purged from store after expiration", sh.ShareID)
+}
+
+// uploadAsAlice registers alice, uploads a small note and returns its ID.
+func (e *shareTestEnv) uploadAsAlice(t *testing.T, password string) (*clientapp.Client, string) {
+	t.Helper()
+	alice := e.newClient(t, "alice")
+	if _, err := alice.Register("alice", password); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if _, err := alice.Login("alice", password); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	file := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(file, []byte("limited"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	note, err := alice.UploadFile(file, password)
+	if err != nil {
+		t.Fatalf("UploadFile: %v", err)
+	}
+	return alice, note.NoteID
+}
+
+func TestParallelOpensRespectMaxViewsAndReportWhy(t *testing.T) {
+	env := newShareTestEnv(t, 0)
+	const pw = "AliceStrongPass123!"
+	alice, noteID := env.uploadAsAlice(t, pw)
+	sh, err := alice.CreateShare(noteID, pw, 10*time.Minute, 1, false)
+	if err != nil {
+		t.Fatalf("CreateShare: %v", err)
+	}
+
+	const requests = 20
+	errs := make([]error, requests)
+	anon := env.newClient(t, "anon")
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, _, errs[i] = anon.OpenShareURLBytes(sh.ShareURL)
+		}()
+	}
+	wg.Wait()
+
+	opened := 0
+	for _, err := range errs {
+		if err == nil {
+			opened++
+			continue
+		}
+		assertAPIErrorStatus(t, err, http.StatusGone, "SHARE_VIEW_LIMIT_REACHED")
+	}
+	if opened != 1 {
+		t.Fatalf("max_views=1 link was opened %d times", opened)
+	}
+}
+
+func TestExistingOutputFileDoesNotConsumeShareView(t *testing.T) {
+	env := newShareTestEnv(t, 0)
+	const pw = "AliceStrongPass123!"
+	alice, noteID := env.uploadAsAlice(t, pw)
+	sh, err := alice.CreateShare(noteID, pw, 10*time.Minute, 1, false)
+	if err != nil {
+		t.Fatalf("CreateShare: %v", err)
+	}
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "mine.txt")
+	if err := os.WriteFile(existing, []byte("mine"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := alice.OpenShareURL(sh.ShareURL, existing); !errors.Is(err, clientapp.ErrOutputExists) {
+		t.Fatalf("expected ErrOutputExists, got %v", err)
+	}
+	if _, err := alice.OpenShareURL(sh.ShareURL, filepath.Join(dir, "new.txt")); err != nil {
+		t.Fatalf("the single view should still be available: %v", err)
+	}
+}
+
+func TestEditingSharePolicyInDatabaseInvalidatesLink(t *testing.T) {
+	env := newShareTestEnv(t, 0)
+	const pw = "AliceStrongPass123!"
+	alice, noteID := env.uploadAsAlice(t, pw)
+	sh, err := alice.CreateShare(noteID, pw, 10*time.Minute, 1, false)
+	if err != nil {
+		t.Fatalf("CreateShare: %v", err)
+	}
+	_ = env.app.Close()
+
+	// Someone with write access to db.json lifts the view limit, then the server restarts.
+	dbPath := filepath.Join(env.dataDir, "db.json")
+	raw, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("read db.json: %v", err)
+	}
+	var db map[string]map[string]map[string]any
+	if err := json.Unmarshal(raw, &db); err != nil {
+		t.Fatalf("decode db.json: %v", err)
+	}
+	db["shares"][sh.ShareID]["max_views"] = 1000
+	if raw, err = json.Marshal(db); err != nil {
+		t.Fatalf("encode db.json: %v", err)
+	}
+	if err := os.WriteFile(dbPath, raw, 0o600); err != nil {
+		t.Fatalf("write db.json: %v", err)
+	}
+
+	app, err := serverapp.New(serverapp.Config{
+		DataDir:    env.dataDir,
+		AuthPepper: "integration-test-pepper-at-least-32-chars!!",
+		JWTSecret:  "integration-test-jwt-secret-at-least-32-chars!!",
+	})
+	if err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	defer app.Close()
+	app.SetShareClock(func() time.Time { return env.now })
+	ts := httptest.NewServer(app.Handler())
+	defer ts.Close()
+
+	tampered := strings.Replace(sh.ShareURL, env.ts.URL, ts.URL, 1)
+	_, _, _, err = env.newClient(t, "anon").OpenShareURLBytes(tampered)
+	assertAPIErrorStatus(t, err, http.StatusForbidden, "INVALID_SHARE_TOKEN")
 }

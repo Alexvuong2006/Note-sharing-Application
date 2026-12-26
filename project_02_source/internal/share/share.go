@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -155,14 +156,23 @@ func (s *Service) VerifyShareID(shareID string) bool {
 	return hmac.Equal(gotTag, expectedTag)
 }
 
-// ComputeRecordHMAC binds share_id, note_id, and owner_id together in storage.
-func (s *Service) ComputeRecordHMAC(shareID, noteID, ownerID string) string {
+// ComputeRecordHMAC authenticates every immutable field of a share record, including the access
+// policy (expires_at, max_views, require_auth), so editing db.json cannot extend a link.
+// Fields are length-prefixed to keep the encoding unambiguous. view_count and revoked change
+// during normal use and are therefore not covered.
+func (s *Service) ComputeRecordHMAC(sh storage.Share) string {
 	mac := hmac.New(sha256.New, s.hmacSecret)
-	_, _ = mac.Write([]byte(shareID))
-	_, _ = mac.Write([]byte(":"))
-	_, _ = mac.Write([]byte(noteID))
-	_, _ = mac.Write([]byte(":"))
-	_, _ = mac.Write([]byte(ownerID))
+	for _, field := range []string{
+		"noteshare:share-record:v2",
+		sh.ID,
+		sh.NoteID,
+		sh.OwnerID,
+		sh.ExpiresAt.UTC().Format(time.RFC3339Nano),
+		strconv.Itoa(sh.MaxViews),
+		strconv.FormatBool(sh.RequireAuth),
+	} {
+		_, _ = fmt.Fprintf(mac, "%d:%s", len(field), field)
+	}
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -171,7 +181,7 @@ func (s *Service) VerifyRecordHMAC(sh storage.Share) bool {
 	if sh.TokenHMAC == "" {
 		return false
 	}
-	expected := s.ComputeRecordHMAC(sh.ID, sh.NoteID, sh.OwnerID)
+	expected := s.ComputeRecordHMAC(sh)
 	gotBytes, err1 := hex.DecodeString(sh.TokenHMAC)
 	expBytes, err2 := hex.DecodeString(expected)
 	if err1 != nil || err2 != nil {
@@ -210,6 +220,7 @@ func (s *Service) StartCleanup(ctx context.Context, store storage.Store, interva
 				now := s.currentTime()
 				_, _ = store.PurgeExpiredShares(now)
 				_, _ = store.PurgeExpiredInbox(now)
+				_, _ = store.PurgeExpiredTokenRevocations(now)
 			}
 		}
 	}()
@@ -334,9 +345,9 @@ func (s *Service) handleCreateShare(store storage.Store) http.HandlerFunc {
 			ViewCount:   0,
 			RequireAuth: req.RequireAuth,
 			Revoked:     false,
-			TokenHMAC:   s.ComputeRecordHMAC(shareID, note.ID, userID),
 			CreatedAt:   now,
 		}
+		sh.TokenHMAC = s.ComputeRecordHMAC(sh)
 		if err := store.CreateShare(sh); err != nil {
 			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to save share link")
 			return
@@ -434,7 +445,7 @@ func (s *Service) handleAccessShare(store storage.Store) http.HandlerFunc {
 		sh, err := store.GetShare(shareID)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "SHARE_NOT_FOUND", "share link not found or already purged")
+				writeSharePurged(w)
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load share link")
@@ -454,27 +465,23 @@ func (s *Service) handleAccessShare(store storage.Store) http.HandlerFunc {
 		}
 
 		now := s.currentTime()
-		if sh.Revoked {
-			writeError(w, http.StatusGone, "SHARE_REVOKED", "share link has been revoked")
-			return
-		}
-		if !sh.ExpiresAt.IsZero() && !now.Before(sh.ExpiresAt) {
-			writeError(w, http.StatusGone, "SHARE_EXPIRED", "share link has expired")
-			return
-		}
-		if sh.MaxViews > 0 && sh.ViewCount >= sh.MaxViews {
-			writeError(w, http.StatusGone, "SHARE_VIEW_LIMIT_REACHED", "share link has reached its maximum view limit")
+		if !sh.IsActive(now) {
+			writeShareInactive(w, sh, now)
 			return
 		}
 
 		updated, err := store.IncrementShareViews(shareID, now)
 		if err != nil {
 			if errors.Is(err, storage.ErrShareUnavailable) {
-				writeError(w, http.StatusGone, "SHARE_EXPIRED", "share link is no longer available")
+				// Another request changed the share after we read it: reload to report the real reason.
+				if latest, getErr := store.GetShare(shareID); getErr == nil {
+					sh = latest
+				}
+				writeShareInactive(w, sh, now)
 				return
 			}
 			if errors.Is(err, storage.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "SHARE_NOT_FOUND", "share link not found")
+				writeSharePurged(w)
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update share views")
@@ -503,6 +510,23 @@ func (s *Service) handleAccessShare(store storage.Store) http.HandlerFunc {
 			MaxViews:   updated.MaxViews,
 			ViewCount:  updated.ViewCount,
 		})
+	}
+}
+
+// writeSharePurged answers for a share_id that has a valid signature but no record. Only this
+// server can sign a share_id, so the link did exist and has since been cleaned up: 410, not 404.
+func writeSharePurged(w http.ResponseWriter) {
+	writeError(w, http.StatusGone, "SHARE_GONE", "share link has expired, was revoked, or was deleted")
+}
+
+func writeShareInactive(w http.ResponseWriter, sh storage.Share, now time.Time) {
+	switch {
+	case sh.Revoked:
+		writeError(w, http.StatusGone, "SHARE_REVOKED", "share link has been revoked")
+	case !sh.ExpiresAt.IsZero() && !now.Before(sh.ExpiresAt):
+		writeError(w, http.StatusGone, "SHARE_EXPIRED", "share link has expired")
+	default:
+		writeError(w, http.StatusGone, "SHARE_VIEW_LIMIT_REACHED", "share link has reached its maximum view limit")
 	}
 }
 

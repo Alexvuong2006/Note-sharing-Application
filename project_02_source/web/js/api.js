@@ -172,8 +172,17 @@
       return requestJSON("POST", "/api/register", payload, { auth: false });
     },
 
-    login(username, password) {
-      return requestJSON("POST", "/api/login", { username, password }, { auth: false });
+    // Returns the salt needed to derive auth_key; the password itself is never sent.
+    prelogin(username) {
+      return requestJSON("POST", "/api/prelogin", { username }, { auth: false });
+    },
+
+    login(username, authKey) {
+      return requestJSON("POST", "/api/login", { username, auth_key: authKey }, { auth: false });
+    },
+
+    logout() {
+      return requestJSON("POST", "/api/logout", null);
     },
 
     me() {

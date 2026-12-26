@@ -2,13 +2,19 @@ package storage
 
 import "time"
 
+// AuthSchemeSplitKey marks accounts that log in with a client-derived auth_key.
+const AuthSchemeSplitKey = "hkdf-auth-key-v1"
+
 // User represents a registered account stored on the server.
-// PasswordHash is an Argon2id PHC string computed from (password + server pepper).
-// The server never stores plaintext passwords or private keys.
+// PasswordHash is an Argon2id PHC string computed from (credential + server pepper).
+// With AuthScheme == AuthSchemeSplitKey the credential is auth_key, derived by the client via
+// HKDF, so the server never sees the password. An empty AuthScheme marks a legacy account
+// whose hash was computed from the raw password.
 type User struct {
 	ID                  string    `json:"id"`
 	Username            string    `json:"username"`
 	PasswordHash        string    `json:"password_hash"`
+	AuthScheme          string    `json:"auth_scheme,omitempty"`
 	KDFSalt             string    `json:"kdf_salt"`
 	PublicKey           string    `json:"public_key,omitempty"`
 	EncryptedPrivateKey string    `json:"encrypted_private_key,omitempty"`

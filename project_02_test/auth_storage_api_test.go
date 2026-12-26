@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"noteshare/pkg/clientapp"
 	"noteshare/pkg/serverapp"
 )
 
@@ -101,20 +102,45 @@ func generateX25519PubB64(t *testing.T) string {
 	return base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes())
 }
 
+// testKDFSalt is shared by the raw HTTP tests; real clients generate a random salt per account.
+var testKDFSalt = []byte("0123456789abcdef")
+
+// testAuthKey derives the login credential the way real clients do.
+func testAuthKey(t *testing.T, password string) string {
+	t.Helper()
+	mk, err := clientapp.DeriveMasterKey(password, testKDFSalt, clientapp.FastKDFParams())
+	if err != nil {
+		t.Fatalf("DeriveMasterKey: %v", err)
+	}
+	authKey, err := clientapp.DeriveAuthKey(mk)
+	if err != nil {
+		t.Fatalf("DeriveAuthKey: %v", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(authKey)
+}
+
+func testRegisterBody(t *testing.T, username, password, pubKey string) map[string]any {
+	t.Helper()
+	return map[string]any{
+		"username":   username,
+		"auth_key":   testAuthKey(t, password),
+		"kdf_salt":   base64.RawURLEncoding.EncodeToString(testKDFSalt),
+		"public_key": pubKey,
+	}
+}
+
+func testLoginBody(t *testing.T, username, password string) map[string]any {
+	t.Helper()
+	return map[string]any{"username": username, "auth_key": testAuthKey(t, password)}
+}
+
 func (e *testEnv) registerAndLogin(t *testing.T, username, password, pubKey string) string {
 	t.Helper()
-	resp, body := e.doJSON(t, http.MethodPost, "/api/register", "", map[string]any{
-		"username":   username,
-		"password":   password,
-		"public_key": pubKey,
-	})
+	resp, body := e.doJSON(t, http.MethodPost, "/api/register", "", testRegisterBody(t, username, password, pubKey))
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register %s failed (%d): %+v", username, resp.StatusCode, body)
 	}
-	resp, body = e.doJSON(t, http.MethodPost, "/api/login", "", map[string]any{
-		"username": username,
-		"password": password,
-	})
+	resp, body = e.doJSON(t, http.MethodPost, "/api/login", "", testLoginBody(t, username, password))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login %s failed (%d): %+v", username, resp.StatusCode, body)
 	}
@@ -144,21 +170,19 @@ func TestAuthRegisterLoginErrorsAndNoPlaintextPasswordOnDisk(t *testing.T) {
 	secretPassword := "MySuperSecretPassword2026!"
 	pubKey := generateX25519PubB64(t)
 
-	// Short password rejected.
-	resp, _ := env.doJSON(t, http.MethodPost, "/api/register", "", map[string]any{
-		"username": "alice",
-		"password": "123",
-	})
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for short password, got %d", resp.StatusCode)
+	// The API must refuse a raw password, whether as an extra field or in place of auth_key.
+	withPassword := testRegisterBody(t, "alice", secretPassword, pubKey)
+	withPassword["password"] = secretPassword
+	asAuthKey := testRegisterBody(t, "alice", secretPassword, pubKey)
+	asAuthKey["auth_key"] = secretPassword
+	for _, body := range []map[string]any{withPassword, asAuthKey} {
+		if resp, _ := env.doJSON(t, http.MethodPost, "/api/register", "", body); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 when a raw password is sent, got %d", resp.StatusCode)
+		}
 	}
 
 	// Valid registration succeeds.
-	resp, regBody := env.doJSON(t, http.MethodPost, "/api/register", "", map[string]any{
-		"username":   "alice",
-		"password":   secretPassword,
-		"public_key": pubKey,
-	})
+	resp, regBody := env.doJSON(t, http.MethodPost, "/api/register", "", testRegisterBody(t, "alice", secretPassword, pubKey))
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201 Created, got %d: %+v", resp.StatusCode, regBody)
 	}
@@ -167,10 +191,7 @@ func TestAuthRegisterLoginErrorsAndNoPlaintextPasswordOnDisk(t *testing.T) {
 	}
 
 	// Duplicate username (case-insensitive) rejected with 409.
-	resp, _ = env.doJSON(t, http.MethodPost, "/api/register", "", map[string]any{
-		"username": "ALICE",
-		"password": secretPassword,
-	})
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/register", "", testRegisterBody(t, "ALICE", secretPassword, ""))
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict for duplicate username, got %d", resp.StatusCode)
 	}
@@ -180,36 +201,29 @@ func TestAuthRegisterLoginErrorsAndNoPlaintextPasswordOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read db.json: %v", err)
 	}
-	if strings.Contains(string(dbRaw), secretPassword) {
-		t.Fatal("SECURITY FAILURE: plaintext password found in db.json")
+	for name, secret := range map[string]string{"password": secretPassword, "auth_key": testAuthKey(t, secretPassword)} {
+		if strings.Contains(string(dbRaw), secret) {
+			t.Fatalf("SECURITY FAILURE: plaintext %s found in db.json", name)
+		}
 	}
 	if !strings.Contains(string(dbRaw), "$argon2id$v=19$") {
 		t.Fatal("expected Argon2id PHC hash in db.json")
 	}
 
 	// Wrong password returns 401.
-	resp, _ = env.doJSON(t, http.MethodPost, "/api/login", "", map[string]any{
-		"username": "alice",
-		"password": "WrongPassword123!",
-	})
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/login", "", testLoginBody(t, "alice", "WrongPassword123!"))
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for wrong password, got %d", resp.StatusCode)
 	}
 
 	// Non-existent user returns 401.
-	resp, _ = env.doJSON(t, http.MethodPost, "/api/login", "", map[string]any{
-		"username": "nobody",
-		"password": secretPassword,
-	})
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/login", "", testLoginBody(t, "nobody", secretPassword))
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for nonexistent user, got %d", resp.StatusCode)
 	}
 
 	// Correct credentials return JWT and allow /api/me and /api/me/keys.
-	resp, loginBody := env.doJSON(t, http.MethodPost, "/api/login", "", map[string]any{
-		"username": "alice",
-		"password": secretPassword,
-	})
+	resp, loginBody := env.doJSON(t, http.MethodPost, "/api/login", "", testLoginBody(t, "alice", secretPassword))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 login, got %d: %+v", resp.StatusCode, loginBody)
 	}
@@ -221,7 +235,15 @@ func TestAuthRegisterLoginErrorsAndNoPlaintextPasswordOnDisk(t *testing.T) {
 	}
 
 	newPub := generateX25519PubB64(t)
+	// A stolen token alone must not be enough to replace the identity key.
+	for _, authKey := range []string{"", testAuthKey(t, "WrongPassword123!")} {
+		resp, _ = env.doJSON(t, http.MethodPut, "/api/me/keys", token, map[string]any{"auth_key": authKey, "public_key": newPub})
+		if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected key change without valid auth_key to fail, got %d", resp.StatusCode)
+		}
+	}
 	resp, updBody := env.doJSON(t, http.MethodPut, "/api/me/keys", token, map[string]any{
+		"auth_key":              testAuthKey(t, secretPassword),
 		"public_key":            newPub,
 		"encrypted_private_key": randomB64(t, 48),
 	})
@@ -275,19 +297,13 @@ func TestLoginRateLimitingReturns429(t *testing.T) {
 	_ = env.registerAndLogin(t, "alice", "StrongPass123!", "")
 
 	for i := 0; i < 3; i++ {
-		resp, _ := env.doJSON(t, http.MethodPost, "/api/login", "", map[string]any{
-			"username": "alice",
-			"password": "WrongPassword!",
-		})
+		resp, _ := env.doJSON(t, http.MethodPost, "/api/login", "", testLoginBody(t, "alice", "WrongPassword!"))
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("attempt %d: expected 401, got %d", i+1, resp.StatusCode)
 		}
 	}
 
-	resp, _ := env.doJSON(t, http.MethodPost, "/api/login", "", map[string]any{
-		"username": "alice",
-		"password": "StrongPass123!",
-	})
+	resp, _ := env.doJSON(t, http.MethodPost, "/api/login", "", testLoginBody(t, "alice", "StrongPass123!"))
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 Too Many Requests, got %d", resp.StatusCode)
 	}
@@ -486,5 +502,84 @@ func TestE2EEPublicKeyLookupAndInboxFlow(t *testing.T) {
 	resp, _ = env.doJSON(t, http.MethodGet, "/api/inbox/"+msgID, bobToken, nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 after deleting inbox item, got %d", resp.StatusCode)
+	}
+}
+
+func TestPreloginDoesNotRevealWhichUsersExist(t *testing.T) {
+	env := newTestEnv(t, 5)
+	env.registerAndLogin(t, "alice", "StrongPass123!", "")
+
+	salt := func(username string) string {
+		resp, body := env.doJSON(t, http.MethodPost, "/api/prelogin", "", map[string]any{"username": username})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("prelogin %s: %d %+v", username, resp.StatusCode, body)
+		}
+		s, _ := body["kdf_salt"].(string)
+		return s
+	}
+	real, fake := salt("alice"), salt("nobody")
+	if real != base64.RawURLEncoding.EncodeToString(testKDFSalt) {
+		t.Fatalf("wrong salt for an existing user: %q", real)
+	}
+	if len(fake) != len(real) || fake != salt("NoBody") || fake == salt("nobody2") {
+		t.Fatalf("salt for unknown users must look real, stay stable and differ per name: %q", fake)
+	}
+}
+
+func TestLogoutRevokesTokenAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	cfg := serverapp.Config{
+		DataDir:    dir,
+		AuthPepper: "integration-test-pepper-at-least-32-chars!!",
+		JWTSecret:  "integration-test-jwt-secret-at-least-32-chars!!",
+		JWTTTL:     30 * time.Minute,
+		Argon2:     &serverapp.Argon2Config{Memory: 8 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32},
+	}
+	start := func() *testEnv {
+		app, err := serverapp.New(cfg)
+		if err != nil {
+			t.Fatalf("serverapp.New: %v", err)
+		}
+		return &testEnv{app: app, ts: httptest.NewServer(app.Handler()), dataDir: dir}
+	}
+	env := start()
+	token := env.registerAndLogin(t, "alice", "StrongPass123!", "")
+	resp, body := env.doJSON(t, http.MethodPost, "/api/login", "", testLoginBody(t, "alice", "StrongPass123!"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("second login: %d", resp.StatusCode)
+	}
+	otherToken := body["token"].(string)
+
+	if resp, _ := env.doJSON(t, http.MethodPost, "/api/logout", token, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("logout: %d", resp.StatusCode)
+	}
+	check := func(env *testEnv, when string) {
+		if resp, _ := env.doJSON(t, http.MethodGet, "/api/me", token, nil); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s: revoked token still works (%d)", when, resp.StatusCode)
+		}
+		if resp, _ := env.doJSON(t, http.MethodGet, "/api/me", otherToken, nil); resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: logout must not revoke other sessions (%d)", when, resp.StatusCode)
+		}
+	}
+	check(env, "after logout")
+	env.ts.Close()
+	_ = env.app.Close()
+
+	env = start()
+	defer func() { env.ts.Close(); _ = env.app.Close() }()
+	check(env, "after restart")
+}
+
+func TestRegistrationIsRateLimitedPerIP(t *testing.T) {
+	env := newTestEnv(t, 5)
+	for i := 0; i < 10; i++ {
+		name := "user" + string(rune('a'+i))
+		if resp, body := env.doJSON(t, http.MethodPost, "/api/register", "", testRegisterBody(t, name, "StrongPass123!", "")); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("register %s: %d %+v", name, resp.StatusCode, body)
+		}
+	}
+	resp, _ := env.doJSON(t, http.MethodPost, "/api/register", "", testRegisterBody(t, "onemore", "StrongPass123!", ""))
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("expected 429 with Retry-After, got %d", resp.StatusCode)
 	}
 }

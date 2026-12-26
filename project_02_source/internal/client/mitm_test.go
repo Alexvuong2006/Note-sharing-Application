@@ -49,6 +49,7 @@ func TestLoginRejectsServerForgedPublicKeyMITM(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
+			"kdf_salt":   base64.RawURLEncoding.EncodeToString(salt), // answers /api/prelogin
 			"token":      "fake-jwt-token",
 			"token_type": "Bearer",
 			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
@@ -144,6 +145,7 @@ func TestLoginRejectsDowngradeWhenServerOmitsEncryptedPrivateKey(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
+			"kdf_salt":   base64.RawURLEncoding.EncodeToString(salt), // answers /api/prelogin
 			"token":      "fake-jwt-token",
 			"token_type": "Bearer",
 			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
@@ -251,5 +253,89 @@ func TestFingerprintRefusesToOverwritePinOnKeyChangeUnlessAccepted(t *testing.T)
 	// 4. Explicit --accept-new updates pin cleanly.
 	if _, _, acceptedFP, _, err := c.GetKeyFingerprintsWithOptions("bob", true); err != nil || acceptedFP != newFP {
 		t.Fatalf("GetKeyFingerprintsWithOptions(..., true) failed: %v (fp=%q)", err, acceptedFP)
+	}
+}
+
+// pubkeyServer always returns pub as bob's key and accepts every message.
+func pubkeyServer(t *testing.T, pub []byte) (*Client, *atomic.Int32) {
+	t.Helper()
+	var sent atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			sent.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message_id": "m1", "recipient_username": "bob"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"username": "bob", "public_key": base64.RawURLEncoding.EncodeToString(pub),
+		})
+	}))
+	t.Cleanup(ts.Close)
+	c := New(ts.URL, t.TempDir())
+	if err := SaveSession(c.ConfigDir, Session{ServerURL: ts.URL, Username: "alice", Token: "tok"}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	return c, &sent
+}
+
+func TestFirstSendPinsKeyAndCorruptPinsBlockSending(t *testing.T) {
+	bob, _ := e2ee.GenerateIdentityKeyPair()
+	other, _ := e2ee.GenerateIdentityKeyPair()
+	c, sent := pubkeyServer(t, bob.PublicKey().Bytes())
+	file := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(file, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := c.SendFileE2EE(file, "bob", 0)
+	if err != nil || !first.RecipientKeyIsNew || first.RecipientFingerprint == "" {
+		t.Fatalf("first send should pin and report an unverified key, got %+v (%v)", first, err)
+	}
+	second, err := c.SendFileE2EE(file, "bob", 0)
+	if err != nil || second.RecipientKeyIsNew {
+		t.Fatalf("second send should find the pin, got %+v (%v)", second, err)
+	}
+
+	// The same pin must be found when the server is addressed as localhost instead of 127.0.0.1.
+	entry, ok, err := c.loadPinnedPeer(strings.Replace(c.BaseURL, "127.0.0.1", "LOCALHOST", 1)+"/", "BOB")
+	if err != nil || !ok || !entry.matches(bob.PublicKey().Bytes()) {
+		t.Fatalf("pin not found under an equivalent URL: ok=%v err=%v", ok, err)
+	}
+	if entry.matches(other.PublicKey().Bytes()) {
+		t.Fatal("pin must not match a different key")
+	}
+
+	// A corrupt pin file must stop sending and must not be overwritten.
+	pins := knownPeersPath(c.ConfigDir)
+	if err := os.WriteFile(pins, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := sent.Load()
+	if _, err := c.SendFileE2EE(file, "bob", 0); err == nil || !strings.Contains(err.Error(), "corrupt") {
+		t.Fatalf("expected a corrupt pin file to block sending, got %v", err)
+	}
+	if got, _ := os.ReadFile(pins); string(got) != "{broken" || sent.Load() != before {
+		t.Fatalf("pin file overwritten (%q) or message sent anyway", got)
+	}
+}
+
+func TestConflictingLegacyPinsMatchNothing(t *testing.T) {
+	c := New("http://127.0.0.1:8080", t.TempDir())
+	keyA, _ := e2ee.GenerateIdentityKeyPair()
+	keyB, _ := e2ee.GenerateIdentityKeyPair()
+	enc := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+	raw, _ := json.Marshal(map[string]pinnedPeerEntry{
+		"http://127.0.0.1:8080|bob": {PublicKey: enc(keyA.PublicKey().Bytes())},
+		"http://localhost:8080|bob": {PublicKey: enc(keyB.PublicKey().Bytes())},
+	})
+	if err := os.WriteFile(knownPeersPath(c.ConfigDir), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok, err := c.loadPinnedPeer(c.BaseURL, "bob")
+	if err != nil || !ok {
+		t.Fatalf("expected a conflicting entry, got ok=%v err=%v", ok, err)
+	}
+	if entry.matches(keyA.PublicKey().Bytes()) || entry.matches(keyB.PublicKey().Bytes()) {
+		t.Fatal("conflicting pins must not accept either key")
 	}
 }

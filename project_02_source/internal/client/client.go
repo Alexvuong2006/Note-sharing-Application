@@ -14,10 +14,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	appcrypto "noteshare/internal/crypto"
 	"noteshare/internal/e2ee"
@@ -59,7 +59,21 @@ type InboxItemMeta struct {
 	SizeBytes         int64      `json:"size_bytes"`
 	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
+
+	// Set locally after sending. RecipientKeyIsNew means the key was pinned on first use and
+	// nobody has compared its fingerprint out of band yet.
+	RecipientFingerprint string `json:"-"`
+	RecipientKeyIsNew    bool   `json:"-"`
 }
+
+// ErrServerCopyNotDeleted means a message was received and saved, but its encrypted copy is still
+// on the server.
+var ErrServerCopyNotDeleted = errors.New("client: message was received but could not be deleted from the server")
+
+const (
+	minPasswordLen = 8
+	maxPasswordLen = 128
+)
 
 // RegisterResult holds the server response from POST /api/register.
 type RegisterResult struct {
@@ -76,6 +90,8 @@ type Client struct {
 	ConfigDir  string
 	HTTPClient *http.Client
 	KDFParams  appcrypto.KDFParams
+	// Overwrite allows decrypted output to replace an existing file.
+	Overwrite bool
 }
 
 // New creates a Client targeting baseURL and persisting session/encrypted key files under configDir.
@@ -183,6 +199,21 @@ func (c *Client) DoJSON(method, path, token string, reqBody any, out any) error 
 	return nil
 }
 
+// deriveLoginKeys derives master_key and auth_key. Only auth_key may be sent to the server.
+func (c *Client) deriveLoginKeys(password string, salt []byte) (masterKey []byte, authKeyB64 string, err error) {
+	masterKey, err = appcrypto.DeriveMasterKey(password, salt, c.KDFParams)
+	if err != nil {
+		return nil, "", fmt.Errorf("client: derive master_key: %w", err)
+	}
+	authKey, err := appcrypto.DeriveAuthKey(masterKey)
+	if err != nil {
+		appcrypto.ZeroBytes(masterKey)
+		return nil, "", err
+	}
+	defer appcrypto.ZeroBytes(authKey)
+	return masterKey, base64.RawURLEncoding.EncodeToString(authKey), nil
+}
+
 // Register creates a new account, generates an X25519 identity keypair, encrypts the private key
 // with master_key derived from (password, kdf_salt), saves it locally, and registers on the server.
 func (c *Client) Register(username, password string) (RegisterResult, error) {
@@ -190,12 +221,16 @@ func (c *Client) Register(username, password string) (RegisterResult, error) {
 	if username == "" || password == "" {
 		return RegisterResult{}, errors.New("client: username and password are required")
 	}
+	// The server never sees the password, so its length can only be checked here.
+	if n := utf8.RuneCountInString(password); n < minPasswordLen || n > maxPasswordLen {
+		return RegisterResult{}, fmt.Errorf("client: password must be %d-%d characters", minPasswordLen, maxPasswordLen)
+	}
 
 	salt, err := appcrypto.GenerateKDFSalt()
 	if err != nil {
 		return RegisterResult{}, err
 	}
-	masterKey, err := appcrypto.DeriveMasterKey(password, salt, c.KDFParams)
+	masterKey, authKeyB64, err := c.deriveLoginKeys(password, salt)
 	if err != nil {
 		return RegisterResult{}, err
 	}
@@ -217,7 +252,7 @@ func (c *Client) Register(username, password string) (RegisterResult, error) {
 	var res RegisterResult
 	err = c.DoJSON(http.MethodPost, "/api/register", "", map[string]any{
 		"username":              username,
-		"password":              password,
+		"auth_key":              authKeyB64,
 		"kdf_salt":              kdfSaltB64,
 		"public_key":            pubKeyB64,
 		"encrypted_private_key": encPrivB64,
@@ -242,8 +277,45 @@ func (c *Client) Register(username, password string) (RegisterResult, error) {
 }
 
 // Login authenticates with the server, stores the JWT session locally, and syncs the encrypted
-// X25519 private key if present on the server.
+// X25519 private key if present on the server. The password is used only on this machine: the
+// server receives auth_key = HKDF(master_key), which cannot be turned back into master_key.
 func (c *Client) Login(username, password string) (Session, error) {
+	return c.login(username, password, false)
+}
+
+// LoginMigrating logs in to an account created before auth_key existed and upgrades it. This
+// sends the password to the server one last time, so it must only run on explicit user request.
+func (c *Client) LoginMigrating(username, password string) (Session, error) {
+	return c.login(username, password, true)
+}
+
+// Logout revokes the current token on the server and always removes the local session file.
+// Pinned peer keys and the encrypted private key are kept.
+func (c *Client) Logout() error {
+	sess, err := LoadSession(c.ConfigDir)
+	if err != nil {
+		return err
+	}
+	target := *c
+	if sess.ServerURL != "" {
+		target.BaseURL = sess.ServerURL
+	}
+	revokeErr := target.DoJSON(http.MethodPost, "/api/logout", sess.Token, nil, nil)
+	var apiErr *APIError
+	if errors.As(revokeErr, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
+		revokeErr = nil // already expired or revoked
+	}
+	if err := os.Remove(SessionPath(c.ConfigDir)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("client: remove session: %w", err)
+	}
+	if revokeErr != nil {
+		return fmt.Errorf("client: local session removed, but the server did not revoke the token (it stays valid until %s): %w",
+			sess.ExpiresAt.Format(time.RFC3339), revokeErr)
+	}
+	return nil
+}
+
+func (c *Client) login(username, password string, migrate bool) (Session, error) {
 	username = strings.TrimSpace(username)
 	if username == "" || password == "" {
 		return Session{}, errors.New("client: username and password are required")
@@ -262,11 +334,31 @@ func (c *Client) Login(username, password string) (Session, error) {
 		} `json:"user"`
 	}
 
-	if err := c.DoJSON(http.MethodPost, "/api/login", "", map[string]any{
-		"username": username,
-		"password": password,
-	}, &resp); err != nil {
+	var pre struct {
+		KDFSalt string `json:"kdf_salt"`
+	}
+	if err := c.DoJSON(http.MethodPost, "/api/prelogin", "", map[string]any{"username": username}, &pre); err != nil {
 		return Session{}, err
+	}
+	salt, err := decodeBase64Flexible(pre.KDFSalt)
+	if err != nil {
+		return Session{}, fmt.Errorf("client: decode kdf_salt: %w", err)
+	}
+	masterKey, authKeyB64, err := c.deriveLoginKeys(password, salt)
+	if err != nil {
+		return Session{}, err
+	}
+	defer appcrypto.ZeroBytes(masterKey)
+
+	reqBody := map[string]any{"username": username, "auth_key": authKeyB64}
+	if migrate {
+		reqBody["legacy_password"] = password
+	}
+	if err := c.DoJSON(http.MethodPost, "/api/login", "", reqBody, &resp); err != nil {
+		return Session{}, err
+	}
+	if loginSalt, err := decodeBase64Flexible(resp.User.KDFSalt); err != nil || !bytes.Equal(loginSalt, salt) {
+		return Session{}, errors.New("client: server returned a different kdf_salt after login")
 	}
 
 	// Verify that the server's public_key matches our own decrypted X25519 private key
@@ -288,16 +380,6 @@ func (c *Client) Login(username, password string) (Session, error) {
 	verifiedPubKey := ""
 	pubKeyVerified := false
 	if len(sealedPriv) > 0 {
-		salt, saltErr := decodeBase64Flexible(resp.User.KDFSalt)
-		if saltErr != nil {
-			return Session{}, fmt.Errorf("client: decode kdf_salt: %w", saltErr)
-		}
-		masterKey, mkErr := appcrypto.DeriveMasterKey(password, salt, c.KDFParams)
-		if mkErr != nil {
-			return Session{}, fmt.Errorf("client: derive master_key during login key verification: %w", mkErr)
-		}
-		defer appcrypto.ZeroBytes(masterKey)
-
 		privKey, openErr := e2ee.OpenPrivateKey(masterKey, sealedPriv, resp.User.Username)
 		if openErr != nil {
 			return Session{}, fmt.Errorf("client: failed to unlock X25519 private key during login: %w", openErr)
@@ -469,17 +551,6 @@ func (c *Client) DownloadNoteBytes(noteID, password string) (string, string, []b
 	return resp.Filename, resp.MimeType, plaintext, nil
 }
 
-// sanitizeOutputFilename strips directory components across both Unix and Windows
-// separators and falls back to fallbackID when the resulting name is empty or unsafe.
-func sanitizeOutputFilename(filename, fallbackID string) string {
-	normalized := strings.ReplaceAll(strings.TrimSpace(filename), "\\", "/")
-	base := strings.TrimSpace(path.Base(normalized))
-	if base == "" || base == "." || base == ".." || base == "/" {
-		return fallbackID
-	}
-	return base
-}
-
 // UnwrapNoteKey fetches a note owned by the current user and unwraps its 256-bit note_key
 // using master_key derived from password (useful for temporary URL sharing #k=...).
 // The caller MUST call ZeroBytes on the returned slice immediately after use.
@@ -522,24 +593,15 @@ func (c *Client) UnwrapNoteKey(noteID, password string) ([]byte, error) {
 // DownloadNote downloads and decrypts noteID, writing the recovered file to outPath
 // (or to the note's original filename in the current working directory if outPath is empty).
 func (c *Client) DownloadNote(noteID, password, outPath string) (string, error) {
+	if err := c.prepareOutputPath(outPath); err != nil {
+		return "", err
+	}
 	filename, _, plaintext, err := c.DownloadNoteBytes(noteID, password)
 	if err != nil {
 		return "", err
 	}
 	defer appcrypto.ZeroBytes(plaintext)
-
-	if strings.TrimSpace(outPath) == "" {
-		outPath = sanitizeOutputFilename(filename, noteID)
-	}
-	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", fmt.Errorf("client: create output dir: %w", err)
-		}
-	}
-	if err := os.WriteFile(outPath, plaintext, 0o600); err != nil {
-		return "", fmt.Errorf("client: write file %s: %w", outPath, err)
-	}
-	return outPath, nil
+	return c.writeOutput(outPath, filename, noteID, plaintext)
 }
 
 // ListNotes returns metadata for all notes owned by the logged-in user.
@@ -581,52 +643,6 @@ func (c *Client) fetchRecipientPublicKey(token, recipientUsername string) ([]byt
 		return nil, errors.New("client: recipient has an invalid X25519 public key")
 	}
 	return pubRaw, nil
-}
-
-type pinnedPeerEntry struct {
-	PublicKey   string `json:"public_key"`
-	Fingerprint string `json:"fingerprint"`
-}
-
-func knownPeersPath(configDir string) string {
-	return filepath.Join(configDir, "known_peers.json")
-}
-
-func peerPinKey(serverURL, peerUsername string) string {
-	return strings.TrimRight(strings.TrimSpace(serverURL), "/") + "|" + strings.ToLower(strings.TrimSpace(peerUsername))
-}
-
-func (c *Client) loadPinnedPeer(serverURL, peerUsername string) (pinnedPeerEntry, bool) {
-	data, err := os.ReadFile(knownPeersPath(c.ConfigDir))
-	if err != nil {
-		return pinnedPeerEntry{}, false
-	}
-	var m map[string]pinnedPeerEntry
-	if err := json.Unmarshal(data, &m); err != nil {
-		return pinnedPeerEntry{}, false
-	}
-	entry, ok := m[peerPinKey(serverURL, peerUsername)]
-	return entry, ok
-}
-
-func (c *Client) savePinnedPeer(serverURL, peerUsername string, pubRaw []byte, fp string) error {
-	if err := os.MkdirAll(c.ConfigDir, 0o700); err != nil {
-		return err
-	}
-	path := knownPeersPath(c.ConfigDir)
-	m := make(map[string]pinnedPeerEntry)
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &m)
-	}
-	m[peerPinKey(serverURL, peerUsername)] = pinnedPeerEntry{
-		PublicKey:   base64.RawURLEncoding.EncodeToString(pubRaw),
-		Fingerprint: fp,
-	}
-	raw, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, raw, 0o600)
 }
 
 // GetKeyFingerprints returns the logged-in user's verified X25519 key fingerprint, and if peerUsername
@@ -674,17 +690,19 @@ func (c *Client) GetKeyFingerprintsWithOptions(peerUsername string, acceptNew bo
 		return username, ownFP, peerFP, "", err
 	}
 
-	if existing, hasPin := c.loadPinnedPeer(c.BaseURL, peerUsername); hasPin {
-		existingPub, decErr := decodeBase64Flexible(existing.PublicKey)
-		if decErr != nil || subtle.ConstantTimeCompare(existingPub, peerPub) != 1 {
-			if !acceptNew {
-				return username, ownFP, peerFP, safetyNumber, fmt.Errorf(
-					"client: KEY CHANGED (possible MITM) for %q — pinned=%s, server=%s; refusing to overwrite pin (verify out-of-band and re-run with --accept-new only if legitimate)",
-					peerUsername, existing.Fingerprint, peerFP,
-				)
-			}
-		} else {
+	existing, hasPin, err := c.loadPinnedPeer(c.BaseURL, peerUsername)
+	if err != nil {
+		return username, ownFP, peerFP, safetyNumber, err
+	}
+	if hasPin {
+		if existing.matches(peerPub) {
 			return username, ownFP, peerFP, safetyNumber, nil
+		}
+		if !acceptNew {
+			return username, ownFP, peerFP, safetyNumber, fmt.Errorf(
+				"client: KEY CHANGED (possible MITM) for %q — pinned=%s, server=%s; refusing to overwrite pin (verify out-of-band and re-run with --accept-new only if legitimate)",
+				peerUsername, existing.Fingerprint, peerFP,
+			)
 		}
 	}
 
@@ -752,10 +770,17 @@ func (c *Client) sendPlaintextE2EE(noteID, filename, mimeType string, plaintext 
 	if exp := strings.TrimSpace(expectedFingerprint); exp != "" && !strings.EqualFold(actualFP, exp) {
 		return InboxItemMeta{}, fmt.Errorf("client: MITM warning — recipient %q fingerprint mismatch (expected=%s, server=%s)", recipientUsername, exp, actualFP)
 	}
-	if pinned, ok := c.loadPinnedPeer(c.BaseURL, recipientUsername); ok {
-		pinnedPub, decErr := decodeBase64Flexible(pinned.PublicKey)
-		if decErr != nil || subtle.ConstantTimeCompare(pinnedPub, recipientPub) != 1 {
-			return InboxItemMeta{}, fmt.Errorf("client: MITM warning — recipient %q public key changed since verification (pinned=%s, server=%s); refusing to send", recipientUsername, pinned.Fingerprint, actualFP)
+	pinned, hasPin, err := c.loadPinnedPeer(c.BaseURL, recipientUsername)
+	if err != nil {
+		return InboxItemMeta{}, err
+	}
+	if hasPin && !pinned.matches(recipientPub) {
+		return InboxItemMeta{}, fmt.Errorf("client: MITM warning — recipient %q public key changed since verification (pinned=%s, server=%s); refusing to send", recipientUsername, pinned.Fingerprint, actualFP)
+	}
+	if !hasPin {
+		// Trust on first use: from now on a different key for this recipient is rejected.
+		if err := c.savePinnedPeer(c.BaseURL, recipientUsername, recipientPub, actualFP); err != nil {
+			return InboxItemMeta{}, fmt.Errorf("client: save pinned peer key: %w", err)
 		}
 	}
 
@@ -791,6 +816,8 @@ func (c *Client) sendPlaintextE2EE(noteID, filename, mimeType string, plaintext 
 	if err := c.DoJSON(http.MethodPost, "/api/inbox", sess.Token, reqBody, &meta); err != nil {
 		return InboxItemMeta{}, err
 	}
+	meta.RecipientFingerprint = actualFP
+	meta.RecipientKeyIsNew = !hasPin && strings.TrimSpace(expectedFingerprint) == ""
 	return meta, nil
 }
 
@@ -832,10 +859,36 @@ func (c *Client) loadSealedPrivateKey(sess Session) ([]byte, error) {
 	return nil, errors.New("client: encrypted X25519 private key not found locally or on server")
 }
 
-// ReceiveInboxBytes fetches an E2EE inbox item, unlocks the user's X25519 private key with master_key,
-// computes the one-time session key, decrypts the note, and wipes all keys from memory.
-// If deleteAfter is true, the message is deleted from the server after successful decryption.
+// deleteInboxMessage removes a received message, treating "already gone" as success.
+func (c *Client) deleteInboxMessage(messageID string) error {
+	sess, err := LoadSession(c.ConfigDir)
+	if err == nil {
+		err = c.DoJSON(http.MethodDelete, "/api/inbox/"+url.PathEscape(messageID), sess.Token, nil, nil)
+	}
+	var apiErr *APIError
+	if err == nil || (errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound) {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", ErrServerCopyNotDeleted, err)
+}
+
+// ReceiveInboxBytes fetches and decrypts an E2EE inbox item in memory. With deleteAfter the server
+// copy is deleted once decryption succeeds; if only that step fails, the plaintext is returned
+// together with ErrServerCopyNotDeleted. Use ReceiveInbox to save to disk safely.
 func (c *Client) ReceiveInboxBytes(messageID, password string, deleteAfter bool) (string, []byte, error) {
+	filename, plaintext, err := c.fetchInboxMessage(messageID, password)
+	if err != nil {
+		return "", nil, err
+	}
+	if deleteAfter {
+		err = c.deleteInboxMessage(messageID)
+	}
+	return filename, plaintext, err
+}
+
+// fetchInboxMessage fetches an E2EE inbox item, unlocks the user's X25519 private key with
+// master_key, computes the one-time session key, and decrypts the note. It deletes nothing.
+func (c *Client) fetchInboxMessage(messageID, password string) (string, []byte, error) {
 	sess, err := LoadSession(c.ConfigDir)
 	if err != nil {
 		return "", nil, err
@@ -869,6 +922,12 @@ func (c *Client) ReceiveInboxBytes(messageID, password string, deleteAfter bool)
 		return "", nil, err
 	}
 
+	// The message ID is bound into the encryption, so a swapped but otherwise valid message would
+	// decrypt fine under its own ID. Insist on the one the user asked for.
+	if resp.MessageID != messageID {
+		return "", nil, fmt.Errorf("client: server returned message %q instead of the requested %q", SafeDisplay(resp.MessageID), messageID)
+	}
+
 	ephPub, err := decodeBase64Flexible(resp.EphemeralPublicKey)
 	if err != nil {
 		return "", nil, fmt.Errorf("client: decode ephemeral_public_key: %w", err)
@@ -895,7 +954,7 @@ func (c *Client) ReceiveInboxBytes(messageID, password string, deleteAfter bool)
 	}
 
 	plaintext, err := e2ee.DecryptFromSender(privKey, e2ee.Envelope{
-		MessageID:          resp.MessageID,
+		MessageID:          messageID,
 		EphemeralPublicKey: ephPub,
 		EncryptedNoteKey:   encNoteKey,
 		KeyNonce:           keyNonce,
@@ -906,31 +965,29 @@ func (c *Client) ReceiveInboxBytes(messageID, password string, deleteAfter bool)
 		return "", nil, err
 	}
 
-	if deleteAfter {
-		_ = c.DoJSON(http.MethodDelete, "/api/inbox/"+url.PathEscape(messageID), sess.Token, nil, nil)
-	}
 	return resp.Filename, plaintext, nil
 }
 
 // ReceiveInbox fetches, decrypts, and writes an E2EE inbox message to outPath
 // (or to the original filename in the current working directory if outPath is empty).
+// The server copy is deleted only after the file is safely on disk. If that deletion fails, the
+// saved path is returned together with ErrServerCopyNotDeleted.
 func (c *Client) ReceiveInbox(messageID, password, outPath string, deleteAfter bool) (string, error) {
-	filename, plaintext, err := c.ReceiveInboxBytes(messageID, password, deleteAfter)
+	if err := c.prepareOutputPath(outPath); err != nil {
+		return "", err
+	}
+	filename, plaintext, err := c.fetchInboxMessage(messageID, password)
 	if err != nil {
 		return "", err
 	}
 	defer appcrypto.ZeroBytes(plaintext)
 
-	if strings.TrimSpace(outPath) == "" {
-		outPath = sanitizeOutputFilename(filename, messageID)
+	savedPath, err := c.writeOutput(outPath, filename, messageID, plaintext)
+	if err != nil {
+		return "", err
 	}
-	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", fmt.Errorf("client: create output dir: %w", err)
-		}
+	if deleteAfter {
+		return savedPath, c.deleteInboxMessage(messageID)
 	}
-	if err := os.WriteFile(outPath, plaintext, 0o600); err != nil {
-		return "", fmt.Errorf("client: write received file %s: %w", outPath, err)
-	}
-	return outPath, nil
+	return savedPath, nil
 }

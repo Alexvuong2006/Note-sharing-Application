@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -32,6 +33,15 @@ func main() {
 	}
 	if jwtSecret == "" {
 		log.Fatal("missing required environment variable JWT_SECRET (>= 32 chars)")
+	}
+	for name, value := range map[string]string{
+		"AUTH_PEPPER":       pepper,
+		"JWT_SECRET":        jwtSecret,
+		"SHARE_HMAC_SECRET": strings.TrimSpace(os.Getenv("SHARE_HMAC_SECRET")),
+	} {
+		if strings.HasPrefix(strings.ToLower(value), "change-me") {
+			log.Fatalf("%s still has the sample value from .env.example; set a random secret", name)
+		}
 	}
 	if (tlsCert != "") != (tlsKey != "") {
 		log.Fatal("both TLS_CERT_FILE and TLS_KEY_FILE must be set together to enable TLS")
@@ -96,6 +106,9 @@ func main() {
 			serveErr = httpServer.ListenAndServeTLS(tlsCert, tlsKey)
 		} else {
 			log.Printf("Note-Sharing server listening on http://%s (data=%s)", addr, dataDir)
+			if !isLoopbackAddr(addr) {
+				log.Printf("warning: serving plain HTTP on a non-loopback address; set TLS_CERT_FILE/TLS_KEY_FILE so session tokens cannot be sniffed on the LAN")
+			}
 			serveErr = httpServer.ListenAndServe()
 		}
 		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
@@ -110,6 +123,18 @@ func main() {
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
 	}
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func envOrDefault(key, fallback string) string {

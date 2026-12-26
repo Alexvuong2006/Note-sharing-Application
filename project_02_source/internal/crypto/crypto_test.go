@@ -182,3 +182,25 @@ func TestMasterKeyDerivationWrapUnwrapAndZeroBytes(t *testing.T) {
 	ZeroBytes(noteKey)
 	ZeroBytes(unwrapped)
 }
+
+func TestDeriveAuthKeyIsStableAndSeparateFromMasterKey(t *testing.T) {
+	master := bytes.Repeat([]byte{0x42}, MasterKeySize)
+	a, err := DeriveAuthKey(master)
+	if err != nil {
+		t.Fatalf("DeriveAuthKey: %v", err)
+	}
+	b, _ := DeriveAuthKey(master)
+	if !bytes.Equal(a, b) || len(a) != AuthKeySize {
+		t.Fatal("auth_key must be deterministic and 32 bytes long")
+	}
+	if bytes.Equal(a, master) {
+		t.Fatal("auth_key must differ from master_key")
+	}
+	other, _ := DeriveAuthKey(bytes.Repeat([]byte{0x43}, MasterKeySize))
+	if bytes.Equal(a, other) {
+		t.Fatal("different master keys must give different auth keys")
+	}
+	if _, err := DeriveAuthKey(master[:16]); !errors.Is(err, ErrInvalidKeySize) {
+		t.Fatalf("expected ErrInvalidKeySize, got %v", err)
+	}
+}
