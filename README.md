@@ -79,9 +79,9 @@ Thiết lập các biến môi trường (tham khảo `.env.example`):
 
 **Windows (PowerShell):**
 ```powershell
-$env:AUTH_PEPPER       = "secret-pepper-it-nhat-32-ky-tu-ngau-nhien"
-$env:JWT_SECRET        = "secret-jwt-it-nhat-32-ky-tu-ngau-nhien"
-$env:SHARE_HMAC_SECRET = "tuy-chon-khoa-hmac-share-it-nhat-16-ky-tu" # bỏ trống sẽ tự dẫn xuất từ JWT_SECRET
+function New-Secret { $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b) }
+$env:AUTH_PEPPER       = New-Secret   # lưu lại giá trị này: đổi pepper thì mọi tài khoản cũ không đăng nhập được
+$env:JWT_SECRET        = New-Secret   # đổi giá trị này thì mọi phiên và link chia sẻ cũ mất hiệu lực
 $env:SERVER_ADDR          = "127.0.0.1:8080"
 $env:DATA_DIR             = ".\data"
 $env:WEB_DIR              = ".\project_02_source\web" # tùy chọn, tự nhận nếu bỏ trống
@@ -91,8 +91,8 @@ $env:CORS_ALLOWED_ORIGINS = "https://alexvuong2006.github.io" # tùy chọn, cho
 
 **Linux / macOS:**
 ```bash
-export AUTH_PEPPER="secret-pepper-it-nhat-32-ky-tu-ngau-nhien"
-export JWT_SECRET="secret-jwt-it-nhat-32-ky-tu-ngau-nhien"
+export AUTH_PEPPER="$(openssl rand -base64 32)"   # lưu lại để dùng cho lần chạy sau
+export JWT_SECRET="$(openssl rand -base64 32)"
 export SERVER_ADDR="127.0.0.1:8080"
 export DATA_DIR="./data"
 ./bin/server
@@ -126,7 +126,7 @@ Giao diện Web chạy 100% mật mã phía trình duyệt (Go WASM trong Web Wo
   Mở https://alexvuong2006.github.io/Note-sharing-Application/, nhập địa chỉ Go Server vào ô **Server URL** ở thanh trên cùng và cấu hình `CORS_ALLOWED_ORIGINS=https://alexvuong2006.github.io` trên Go Server.
   > **Lưu ý Mixed Content & Demo HTTPS nhanh:** Do GitHub Pages chạy HTTPS, trình duyệt sẽ chặn gọi trực tiếp `http://<IP_LAN>:8080` (ngoại trừ `localhost`/`127.0.0.1`). Khi cần kết nối từ GitHub Pages qua mạng khác (máy khác / 4G), có thể bật TLS (`TLS_CERT_FILE`/`TLS_KEY_FILE`) trên Go Server hoặc chạy nhanh Cloudflare Quick Tunnel (`cloudflared tunnel --url http://127.0.0.1:8080`) kèm đặt `TRUSTED_PROXIES=127.0.0.1,::1` (để rate-limit đọc đúng `CF-Connecting-IP` của từng máy khách thay vì dùng chung `127.0.0.1`) để có ngay URL `https://*.trycloudflare.com` hợp lệ; nếu demo HTTP thuần trong mạng nội bộ LAN thì dùng trực tiếp Mô hình 1 (`http://<IP_LAN>:8080/`).
 
-  > **Lưu ý về ghim khóa E2EE (TOFU):** Sau khi bấm **Kiểm tra khóa** ở tab Hộp thư E2EE trên Web, khóa công khai của người nhận được ghim trong bộ nhớ RAM phiên hiện tại (tự xóa khi đăng xuất/đóng tab) và sẽ cảnh báo `KEY CHANGED` / chặn gửi nếu máy chủ tráo khóa. Trên CLI, bảo vệ ghim khóa kích hoạt theo mô hình TOFU sau khi chạy `client fingerprint <peer>` (lưu lâu dài trong `known_peers.json`, chế độ `0600`, từ chối ghi đè khi đổi khóa trừ khi có `--accept-new`) hoặc khi truyền trực tiếp `--expect-fingerprint <fp>` lúc gửi; các phiên `session.json` lưu từ bản cũ chưa có `public_key_verified` cần chạy `client login` lại một lần để xác minh khóa riêng.
+  > **Lưu ý về ghim khóa E2EE (TOFU):** Khóa công khai của người nhận được ghim ở lần gửi đầu tiên hoặc khi kiểm tra khóa, trên CLI trong `known_peers.json` và trên Web trong `localStorage`. Lần gửi đầu sẽ nhắc bạn đối chiếu Safety Number qua kênh khác. Nếu máy chủ trả về khóa khác, việc gửi bị chặn cho tới khi bạn chủ động chấp nhận khóa mới (`--accept-new` trên CLI, hộp xác nhận trên Web).
 
 ### 4. Sử dụng Client CLI
 
@@ -159,11 +159,19 @@ Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8
 
 # 5. Xóa ghi chú (tự động xóa kèm các liên kết chia sẻ)
 ./bin/client delete <note_id>
+
+# 6. Đăng xuất: thu hồi JWT trên máy chủ và xóa phiên trên máy này
+./bin/client logout
 ```
+
+- Bỏ `-p` để nhập mật khẩu ở dấu nhắc: ký tự không hiện lên màn hình và không lưu vào lịch sử shell.
+- `download`, `open`, `receive` không ghi đè tệp có sẵn. Thêm `--force` nếu muốn thay thế.
+
+**Nâng cấp từ phiên bản cũ:** tài khoản tạo trước khi có `auth_key` cần chạy một lần `client login -u <user> --migrate`. Lệnh này gửi mật khẩu lên server lần cuối để chuyển đổi, nên chỉ chạy với server bạn tin cậy. Link chia sẻ tạo từ phiên bản cũ mất hiệu lực và cần tạo lại.
 
 ### 5. Chạy kiểm thử và benchmark
 
-**Chạy toàn bộ unit test (32) & integration test (17):**
+**Chạy toàn bộ unit test (44) & integration test (24):**
 ```powershell
 # Windows (PowerShell)
 .\project_02_test\run_tests.ps1
@@ -171,6 +179,11 @@ Mọi lệnh hỗ trợ cờ `--server <url>` (mặc định `http://127.0.0.1:8
 ```bash
 # Linux / macOS
 ./project_02_test/run_tests.sh
+```
+
+**Chạy thử server và CLI thật từ đầu đến cuối (Linux/macOS, cũng chạy trong CI):**
+```bash
+bash scripts/smoke_test.sh
 ```
 
 **Chạy benchmark đo hiệu năng (AES-256-GCM, Argon2id, E2EE X25519+HKDF):**
@@ -181,7 +194,7 @@ go test -run=^$ -bench=. -benchmem ./...
 
 ### 6. Đóng gói và kiểm chứng bài nộp (K11 / W-K6)
 
-Đóng gói file `<MSSV>.zip` đúng cấu trúc `Lab02.pdf` (`project_02_source`, `project_02_report/*.pdf`, `project_02_test`) và tự động kiểm chứng biên dịch + chạy toàn bộ bộ kiểm thử trên bản giải nén sạch:
+Đóng gói file `<MSSV>.zip` đúng cấu trúc `Lab02.pdf` (`project_02_source`, `project_02_report/*.pdf`, `project_02_test`) (kèm thư viện trong `vendor/` để biên dịch được khi không có mạng) và tự động kiểm chứng biên dịch + chạy toàn bộ bộ kiểm thử trên bản giải nén sạch:
 
 ```powershell
 .\scripts\verify_package.ps1

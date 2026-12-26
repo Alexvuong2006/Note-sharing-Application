@@ -25,6 +25,11 @@ jobs:
           go-version-file: project_02_source/go.mod
           cache-dependency-path: project_02_source/go.sum
 
+      - name: Check gofmt
+        run: |
+          unformatted="$(gofmt -l project_02_source project_02_test)"
+          if [ -n "$unformatted" ]; then echo "Run gofmt on:"; echo "$unformatted"; exit 1; fi
+
       - name: Go vet & build native binaries
         working-directory: project_02_source
         run: |
@@ -49,6 +54,9 @@ jobs:
         run: |
           go vet ./...
           go test -race -count=1 ./...
+
+      - name: Smoke test with the real server and CLI
+        run: bash scripts/smoke_test.sh
 
       - name: Check Web UI JavaScript syntax
         run: |
