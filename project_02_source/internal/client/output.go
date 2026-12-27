@@ -49,10 +49,13 @@ func cleanFilename(filename string) string {
 		}
 		return r
 	}, base)
-	// Windows silently drops trailing dots and spaces, which could turn "x.exe." into "x.exe".
-	base = strings.TrimSpace(strings.TrimRight(base, ". "))
+	base = trimNameEnd(strings.TrimSpace(base))
 	if strings.Trim(base, "_") == "" {
 		return ""
+	}
+	// A sender must not be able to drop a hidden configuration file such as .env or .gitconfig.
+	if strings.HasPrefix(base, ".") {
+		base = "_" + base
 	}
 	stem, _, _ := strings.Cut(base, ".")
 	if windowsReservedNames[strings.ToLower(strings.TrimSpace(stem))] {
@@ -63,9 +66,16 @@ func cleanFilename(filename string) string {
 		if len(ext) > 20 {
 			ext = ""
 		}
-		base = strings.ToValidUTF8(base[:maxOutputNameBytes-len(ext)], "") + ext
+		// The cut can expose a dot or space that used to be in the middle of the name.
+		base = trimNameEnd(strings.ToValidUTF8(base[:maxOutputNameBytes-len(ext)], "") + ext)
 	}
 	return base
+}
+
+// trimNameEnd removes trailing dots and spaces. Windows drops them silently, which could turn
+// "x.exe." into "x.exe".
+func trimNameEnd(name string) string {
+	return strings.TrimRightFunc(name, func(r rune) bool { return r == '.' || unicode.IsSpace(r) })
 }
 
 // SafeDisplay removes control and invisible formatting characters from text supplied by other
@@ -86,6 +96,12 @@ func (c *Client) prepareOutputPath(outPath string) error {
 		return nil
 	}
 	info, err := os.Stat(outPath)
+	if errors.Is(err, os.ErrNotExist) && !c.Overwrite {
+		// Stat follows symlinks, so it reports a dangling one as missing, but createFile refuses it.
+		if _, lstatErr := os.Lstat(outPath); lstatErr == nil {
+			return fmt.Errorf("%w: %s (use --force to replace it)", ErrOutputExists, outPath)
+		}
+	}
 	switch {
 	case err == nil && info.IsDir():
 		return fmt.Errorf("client: output path %s is a directory", outPath)

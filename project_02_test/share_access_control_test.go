@@ -212,6 +212,19 @@ func TestShareURLEndToEndAndAccessControl(t *testing.T) {
 		t.Fatalf("authenticated share decrypted mismatch")
 	}
 
+	// The same server reached as localhost instead of 127.0.0.1 still gets Bob's JWT.
+	aliasShare, err := alice.CreateShare(uploaded.NoteID, alicePW, 30*time.Minute, 1, true)
+	if err != nil {
+		t.Fatalf("CreateShare aliasShare: %v", err)
+	}
+	aliasURL := strings.Replace(aliasShare.ShareURL, "127.0.0.1", "localhost", 1)
+	if aliasURL == aliasShare.ShareURL {
+		t.Fatalf("expected a 127.0.0.1 share URL, got %s", aliasShare.ShareURL)
+	}
+	if _, _, _, err := bob.OpenShareURLBytes(aliasURL); err != nil {
+		t.Fatalf("OpenShareURLBytes via localhost: %v", err)
+	}
+
 	// Verify Alice's ListShares returns the created shares.
 	shares, err := alice.ListShares(uploaded.NoteID)
 	if err != nil {

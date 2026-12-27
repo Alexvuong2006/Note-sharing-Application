@@ -137,6 +137,8 @@ func (s *Service) Register(in RegisterInput, clientIP string) (storage.User, err
 		if err != nil || len(raw) != X25519KeyBytes {
 			return storage.User{}, fmt.Errorf("%w: public_key must be a base64-encoded 32-byte X25519 public key", ErrInvalidInput)
 		}
+		// One encoding for every client, so clients can compare pinned keys as text.
+		pubKey = base64.RawURLEncoding.EncodeToString(raw)
 	}
 
 	encPriv := strings.TrimSpace(in.EncryptedPrivateKey)
@@ -147,8 +149,10 @@ func (s *Service) Register(in RegisterInput, clientIP string) (storage.User, err
 		}
 	}
 
+	release := func() {}
 	if s.registerLimiter != nil && clientIP != "" {
-		if release, retry := s.registerLimiter.Reserve("register:" + clientIP); release == nil {
+		var retry time.Duration
+		if release, retry = s.registerLimiter.Reserve("register:" + clientIP); release == nil {
 			return storage.User{}, &RateLimitError{RetryAfter: retry}
 		}
 	}
@@ -160,6 +164,9 @@ func (s *Service) Register(in RegisterInput, clientIP string) (storage.User, err
 
 	pwHash, err := s.hasher.Hash(authKey)
 	if err != nil {
+		if errors.Is(err, ErrServerBusy) {
+			release()
+		}
 		return storage.User{}, fmt.Errorf("hash password: %w", err)
 	}
 
@@ -289,6 +296,8 @@ func (s *Service) UpdateKeys(userID, authKey, publicKey, encryptedPrivateKey, cl
 		if err != nil || len(raw) != X25519KeyBytes {
 			return storage.User{}, fmt.Errorf("%w: public_key must be a base64-encoded 32-byte X25519 public key", ErrInvalidInput)
 		}
+		// One encoding for every client, so clients can compare pinned keys as text.
+		pubKey = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	if encPriv != "" {
 		raw, err := DecodeBase64Flexible(encPriv)

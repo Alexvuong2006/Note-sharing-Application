@@ -63,6 +63,8 @@ go test ./...
 cd ../project_02_test && go test ./...
 ```
 
+Trong file zip nộp bài, `project_02_test/vendor/noteshare` là bản sao của `project_02_source` lúc đóng gói. Nếu sửa mã nguồn rồi chạy lại integration test, hãy dùng `go test -mod=mod ./...` (hoặc chạy lại `go mod vendor` trong `project_02_test`) để Go không dùng bản sao cũ.
+
 ## Cấu trúc
 
 | Thư mục | Nội dung |

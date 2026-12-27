@@ -258,12 +258,20 @@ func TestAuthServiceRegisterAndLogin(t *testing.T) {
 		}
 	}
 
-	user, err := svc.Register(RegisterInput{Username: "alice", AuthKey: authKey, KDFSalt: salt, PublicKey: pubB64}, "")
+	// Padded standard base64 is accepted but stored in the canonical form.
+	pubRaw, _ := base64.RawURLEncoding.DecodeString(pubB64)
+	padded := base64.StdEncoding.EncodeToString(pubRaw)
+	user, err := svc.Register(RegisterInput{Username: "alice", AuthKey: authKey, KDFSalt: salt, PublicKey: padded}, "")
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	if user.KDFSalt != salt || user.PublicKey != pubB64 {
 		t.Fatalf("unexpected registered user: %+v", user)
+	}
+
+	updated, err := svc.UpdateKeys(user.ID, authKey, padded, "", "")
+	if err != nil || updated.PublicKey != pubB64 {
+		t.Fatalf("UpdateKeys stored %q, %v; want %q", updated.PublicKey, err, pubB64)
 	}
 
 	// Duplicate username rejected.
@@ -337,6 +345,20 @@ func TestHasherRefusesWorkWhenAllSlotsAreBusy(t *testing.T) {
 	<-h.slots
 	if _, err := h.Hash("credential"); err != nil {
 		t.Fatalf("expected Hash to work once a slot is free, got %v", err)
+	}
+
+	// A registration refused because the server is busy does not use up the caller's only attempt.
+	svc, _ := newTestService(t, 3)
+	svc.hasher = h
+	svc.SetRegisterLimiter(NewLoginRateLimiter(1, time.Minute))
+	in := RegisterInput{Username: "alice", AuthKey: randomKeyB64(t, 32), KDFSalt: randomKeyB64(t, 16)}
+	h.slots <- struct{}{}
+	if _, err := svc.Register(in, "127.0.0.1"); !errors.Is(err, ErrServerBusy) {
+		t.Fatalf("expected ErrServerBusy, got %v", err)
+	}
+	<-h.slots
+	if _, err := svc.Register(in, "127.0.0.1"); err != nil {
+		t.Fatalf("Register after a busy reply: %v", err)
 	}
 }
 

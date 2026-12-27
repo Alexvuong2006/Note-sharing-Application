@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,8 @@ func TestSanitizeOutputFilename(t *testing.T) {
 		{"control and escape characters", "a\x00b\x1b[31m\n.txt", "note_1", "ab[31m.txt"},
 		{"right-to-left override", "invoice\u202Efdp.exe", "note_1", "invoicefdp.exe"},
 		{"trailing dots and spaces", "run.exe. . ", "note_1", "run.exe"},
+		{"trailing unicode space", "run.exe.\u00a0", "note_1", "run.exe"},
+		{"hidden file", ".env", "note_1", "_.env"},
 		{"unsafe fallback", "", "../../x:y", "x_y"},
 		{"nothing usable", "..", "..", "note.bin"},
 		{"unicode kept", "Báo cáo đồ án.pdf", "note_1", "Báo cáo đồ án.pdf"},
@@ -56,6 +59,11 @@ func TestSanitizeOutputFilenameLimitsLength(t *testing.T) {
 	got := sanitizeOutputFilename(strings.Repeat("ă", 300)+".pdf", "note_1")
 	if len(got) > maxOutputNameBytes || !strings.HasSuffix(got, ".pdf") {
 		t.Fatalf("unexpected long name result (%d bytes): %q", len(got), got)
+	}
+	// The cut lands right after ". ", and the text after the last dot is too long for an extension.
+	stem := strings.Repeat("a", maxOutputNameBytes-2)
+	if got := sanitizeOutputFilename(stem+". "+strings.Repeat("b", 50), "note_1"); got != stem {
+		t.Fatalf("name still ends with a dot or space after the cut: %q", got)
 	}
 }
 
@@ -88,6 +96,16 @@ func TestWriteOutputNeverReplacesFilesByDefault(t *testing.T) {
 	}
 	if got := readFile(t, "report.txt"); got != "mine" {
 		t.Fatalf("existing file was changed to %q", got)
+	}
+
+	// A dangling symlink is refused before anything is fetched. Creating one may need extra rights
+	// on Windows, so the check is skipped there if it fails.
+	if err := os.Symlink("missing-target", "dangling"); err == nil {
+		if err := c.prepareOutputPath("dangling"); !errors.Is(err, ErrOutputExists) {
+			t.Fatalf("dangling symlink: expected ErrOutputExists, got %v", err)
+		}
+	} else if runtime.GOOS != "windows" {
+		t.Fatalf("Symlink: %v", err)
 	}
 
 	c.Overwrite = true

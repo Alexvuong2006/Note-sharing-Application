@@ -37,10 +37,13 @@
     const base = parts[parts.length - 1]
       .replace(/[\p{Cc}\p{Cf}\uFFFD]/gu, "")
       .replace(/[<>:"|?*]/g, "_")
-      .replace(/[. ]+$/, "")
+      .replace(/[.\s]+$/, "")
       .trim();
     if (!base.replace(/_/g, "")) {
       return fallback || "note.bin";
+    }
+    if (base.startsWith(".")) {
+      return "_" + base;
     }
     if (/^(con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])\s*(\.|$)/i.test(base)) {
       return "_" + base;
@@ -53,8 +56,42 @@
   // Entries are separated by server and by local account.
   function peerPinKey(peer) {
     const sess = API.loadSession();
-    const origin = new URL(API.getServerURL()).origin;
-    return [origin, (sess && sess.username ? sess.username : "").toLowerCase(), peer.toLowerCase()].join("|");
+    return [
+      pinOrigin(API.getServerURL()),
+      (sess && sess.username ? sess.username : "").toLowerCase(),
+      peer.toLowerCase(),
+    ].join("|");
+  }
+
+  // Loopback names are merged, as in the CLI, so that switching between 127.0.0.1 and localhost
+  // does not lose the pins.
+  function pinOrigin(serverURL) {
+    const u = new URL(serverURL);
+    if (/^127(\.\d+){3}$/.test(u.hostname) || u.hostname === "[::1]") {
+      u.hostname = "localhost";
+    }
+    return u.origin;
+  }
+
+  // Entries saved before loopback names were merged still use the address as typed.
+  function normalizePins(stored) {
+    const pins = {};
+    for (const [key, entry] of Object.entries(stored)) {
+      const [server, ...rest] = key.split("|");
+      let newKey = key;
+      try {
+        newKey = [pinOrigin(server), ...rest].join("|");
+      } catch (_) {
+        // Not a server address: keep the entry as it is.
+      }
+      const prev = Object.prototype.hasOwnProperty.call(pins, newKey) ? pins[newKey] : null;
+      // Two different keys for one peer: match neither until the user re-verifies.
+      pins[newKey] =
+        prev && prev.public_key !== entry.public_key
+          ? { public_key: "", fingerprint: "conflicting pins" }
+          : entry;
+    }
+    return pins;
   }
 
   function loadPeerPins() {
@@ -72,7 +109,7 @@
         `Danh sách khóa đã ghim (${PEER_PINS_KEY}) trong trình duyệt bị hỏng. Hãy xóa mục này rồi đối chiếu lại Safety Number.`
       );
     }
-    return pins;
+    return normalizePins(pins);
   }
 
   function getPeerPin(peer) {
@@ -1005,7 +1042,12 @@
   async function deleteInboxItem(item) {
     setBusy(true, "Đang xóa gói tin E2EE...");
     try {
-      await API.deleteInboxItem(item.message_id);
+      try {
+        await API.deleteInboxItem(item.message_id);
+      } catch (err) {
+        // 404 means the message is already gone, for example after a second click.
+        if (err.status !== 404) throw err;
+      }
       await refreshInbox();
     } catch (err) {
       showBanner(`Xóa gói tin thất bại: ${err.message}`, "err");

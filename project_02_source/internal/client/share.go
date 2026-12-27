@@ -93,10 +93,10 @@ func (c *Client) openShareURLBytes(rawURL string) (noteID, filename, mimeType st
 	if err != nil {
 		return "", "", "", nil, fmt.Errorf("client: build share request: %w", err)
 	}
-	// Only send the user's JWT when the share URL targets the exact same server origin as the saved session.
+	// Only send the user's JWT when the share URL targets the same server as the saved session.
+	// Loopback names count as one server, as they do for pinned keys.
 	if sess, sessErr := LoadSession(c.ConfigDir); sessErr == nil && sess.Token != "" {
-		sessBase := strings.TrimRight(strings.TrimSpace(sess.ServerURL), "/")
-		if strings.EqualFold(baseURL, sessBase) {
+		if normalizeServerURL(baseURL) == normalizeServerURL(sess.ServerURL) {
 			req.Header.Set("Authorization", "Bearer "+sess.Token)
 		}
 	}
