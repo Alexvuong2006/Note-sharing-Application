@@ -17,7 +17,7 @@
 | 3 | Xác thực người dùng & Quản lý phiên JWT | **100%** | Client chỉ gửi `auth_key` (HKDF từ `master_key`), không gửi mật khẩu; server băm bằng Argon2id (`64 MiB, t=2, p=4`) + salt 16 B + HMAC-pepper, `DummyVerify`, rate limiting (`429` + `TRUSTED_PROXIES`), JWT HS256 ép chặt thuật toán & thời hạn, thu hồi khi đăng xuất. |
 | 4 | Mã hóa đầu-cuối E2EE giữa hai người dùng & Kiểm chứng khóa | **100%** | Ephemeral-Static X25519 + HKDF-SHA256 (`internal/e2ee`), xóa sạch khóa phiên khỏi RAM, kèm dấu vân tay 128-bit & mã **Safety Number** đối xứng chống MITM (ghim khóa TOFU lâu dài trên cả CLI và Web). |
 | 5 | Kiểm soát truy cập tạm thời theo thời gian & metadata | **100%** | URL zero-knowledge `/s/{share_id}#k=...`, ký chống giả mạo HMAC-SHA256, đàm phán nội dung HTML/JSON không trừ oan lượt xem, kiểm soát `expires_at`, `max_views`, `require_auth`, `revoked`, và goroutine tự xóa dữ liệu hết hạn. |
-| 6 | Kiểm thử, CI/CD, hiệu năng & Báo cáo | **100%** | **44/44 unit test**, **24/24 integration test** (**68/68 PASS** với `-race`), GitHub Actions CI, GitHub Pages, 6 benchmark thực tế và báo cáo PDF 30 trang đầy đủ (không chèn mã nguồn). |
+| 6 | Kiểm thử, CI/CD, hiệu năng & Báo cáo | **100%** | **44/44 unit test**, **24/24 integration test** (**68/68 PASS** với `-race`), GitHub Actions CI, GitHub Pages, 6 benchmark thực tế và báo cáo PDF đầy đủ (không chèn mã nguồn). |
 
 ### 7.2 Điểm mạnh, hạn chế và đánh giá chung của nhóm
 

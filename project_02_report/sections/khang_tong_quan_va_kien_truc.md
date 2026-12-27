@@ -226,7 +226,7 @@ sequenceDiagram
 
 ### 2.5 Công cụ, trình biên dịch và danh sách thư viện sử dụng
 
-Toàn bộ hệ thống sử dụng tối thiểu thư viện bên thứ ba (chỉ 2 thư viện ngoài đã được kiểm chứng rộng rãi trong cộng đồng Go), phần còn lại khai thác trực tiếp thư viện chuẩn của Go nhằm giảm bề mặt tấn công và đảm bảo dễ kiểm định.
+Toàn bộ hệ thống sử dụng tối thiểu thư viện bên thứ ba (chỉ 3 thư viện ngoài đã được kiểm chứng rộng rãi trong cộng đồng Go), phần còn lại khai thác trực tiếp thư viện chuẩn của Go nhằm giảm bề mặt tấn công và đảm bảo dễ kiểm định.
 
 | Công cụ / Thư viện | Phiên bản | Vai trò | Đánh giá tiêu chuẩn & khuyến nghị sử dụng |
 |---|---|---|---|
@@ -234,9 +234,8 @@ Toàn bộ hệ thống sử dụng tối thiểu thư viện bên thứ ba (ch�
 | **Go Standard Library** (`crypto/aes`, `crypto/cipher`, `crypto/ecdh`, `crypto/hkdf`, `crypto/hmac`, `crypto/sha256`, `crypto/rand`, `crypto/subtle`) | Kèm `go1.27.1` | AES-256-GCM, X25519, HKDF-SHA256, HMAC-SHA256, CSPRNG, so sánh constant-time | Thư viện mật mã chuẩn do đội ngũ Go Security bảo trì, đã qua kiểm toán độc lập (Trail of Bits), cài đặt chống tấn công kênh thời gian và được khuyến nghị cho môi trường sản xuất. |
 | **Go Standard Library** (`net/http`, `net/http/httptest`, `testing`) | Kèm `go1.27.1` | Máy chủ HTTP/TLS, định tuyến REST, kiểm thử đơn vị và tích hợp | Chuẩn công nghiệp trong hệ sinh thái Go, hỗ trợ cấu hình timeout đầy đủ và chạy kiểm thử không phụ thuộc hạ tầng ngoài. |
 | **`golang.org/x/crypto`** (`argon2`) | `v0.59.0` | Thuật toán băm mật khẩu Argon2id (RFC 9106) | Gói mở rộng chính thức của dự án Go; Argon2id là thuật toán được OWASP khuyến nghị hàng đầu cho lưu trữ mật khẩu nhờ khả năng chống vét cạn bằng GPU/ASIC. |
+| **`golang.org/x/sys`** | `v0.50.0` | Ẩn ký tự khi nhập mật khẩu trên terminal của CLI | Gói chính thức của dự án Go cho lời gọi hệ thống cấp thấp; `golang.org/x/crypto` cũng phụ thuộc gói này. |
 | **`github.com/golang-jwt/jwt/v5`** | `v5.4.0` | Khởi tạo và xác minh phiên JWT (RFC 7519, HS256) | Thư viện JWT phổ biến và được duy trì tích cực nhất của Go; v5 bổ sung tùy chọn kiểm tra chặt danh sách thuật toán hợp lệ (`WithValidMethods`) và bắt buộc kiểm tra thời hạn (`WithExpirationRequired`). |
-
-*(Ghi chú: `golang.org/x/sys v0.50.0` được `golang.org/x/crypto` dùng cho lời gọi hệ thống cấp thấp, đồng thời được CLI dùng trực tiếp để ẩn ký tự khi nhập mật khẩu.)*
 
 ---
 
@@ -246,7 +245,7 @@ Toàn bộ hệ thống sử dụng tối thiểu thư viện bên thứ ba (ch�
 
 1. **Lựa chọn tầng lưu trữ không phụ thuộc CGO và tối ưu dung lượng phụ thuộc:**
    - *Thách thức:* Các driver SQLite gắn C (`mattn/go-sqlite3`) yêu cầu trình biên dịch C (GCC/CGO) dễ gây lỗi biên dịch trên máy Windows không cài sẵn MinGW; trong khi driver thuần Go (`modernc.org/sqlite`) kéo theo gói chuyển dịch `modernc.org/libc` rất nặng (~200 MB), làm chậm quá trình tải và biên dịch.
-   - *Giải pháp:* Thiết kế tầng lưu trữ trừu tượng qua giao diện `storage.Store` và triển khai `FileStore` hoàn toàn bằng thư viện chuẩn Go: siêu dữ liệu lưu trong `db.json` bằng cơ chế ghi nguyên tử (*temp file → fsync → rename*), bản mã tệp lưu tách biệt trong `blobs/` và `inbox/` kèm kiểm tra biểu thức chính quy mã định danh chống *path traversal*. Nhờ đó chương trình chỉ phụ thuộc đúng 2 thư viện ngoài, biên dịch dưới 2 giây trên mọi hệ điều hành mà vẫn đảm bảo an toàn đồng thời (`sync.RWMutex`) và toàn vẹn dữ liệu khi gặp sự cố đột ngột.
+   - *Giải pháp:* Thiết kế tầng lưu trữ trừu tượng qua giao diện `storage.Store` và triển khai `FileStore` hoàn toàn bằng thư viện chuẩn Go: siêu dữ liệu lưu trong `db.json` bằng cơ chế ghi nguyên tử (*temp file → fsync → rename*), bản mã tệp lưu tách biệt trong `blobs/` và `inbox/` kèm kiểm tra biểu thức chính quy mã định danh chống *path traversal*. Nhờ đó chương trình chỉ phụ thuộc đúng 3 thư viện ngoài, biên dịch dưới 2 giây trên mọi hệ điều hành mà vẫn đảm bảo an toàn đồng thời (`sync.RWMutex`) và toàn vẹn dữ liệu khi gặp sự cố đột ngột.
 2. **Phòng chống tấn công dò tài khoản và giả mạo JWT:**
    - *Thách thức:* Nếu máy chủ trả về ngay khi không tìm thấy username, kẻ tấn công có thể đo chênh lệch thời gian phản hồi so với lúc chạy Argon2id để dò danh sách người dùng hợp lệ; ngoài ra, cấu hình JWT lỏng lẻo dễ bị tấn công đổi thuật toán (`alg: none`).
    - *Giải pháp:* Bổ sung `DummyVerify` (chạy Argon2id trên băm giả đã tính sẵn khi không tìm thấy tài khoản), kết hợp `subtle.ConstantTimeCompare`, rate limiter theo cả IP lẫn username, và ràng buộc chặt thuật toán `HS256` cùng `iss`/`exp` trong `TokenManager.Verify`.
