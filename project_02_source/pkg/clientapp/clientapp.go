@@ -23,6 +23,9 @@ var (
 	ErrInvalidKeySize   = appcrypto.ErrInvalidKeySize
 	ErrInvalidNonceSize = appcrypto.ErrInvalidNonceSize
 	ErrInvalidEnvelope  = e2ee.ErrInvalidEnvelope
+
+	ErrOutputExists         = client.ErrOutputExists
+	ErrServerCopyNotDeleted = client.ErrServerCopyNotDeleted
 )
 
 type (
@@ -52,13 +55,15 @@ func FastKDFParams() KDFParams {
 }
 
 // AES-256-GCM & Key Wrapping wrappers.
-func GenerateKey() ([]byte, error)                               { return appcrypto.GenerateKey() }
-func GenerateKDFSalt() ([]byte, error)                           { return appcrypto.GenerateKDFSalt() }
-func ZeroBytes(b []byte)                                         { appcrypto.ZeroBytes(b) }
-func NoteAAD(noteID string) []byte                               { return appcrypto.NoteAAD(noteID) }
-func KeyWrapAAD(noteID string) []byte                            { return appcrypto.KeyWrapAAD(noteID) }
-func Encrypt(key, pt, aad []byte) ([]byte, []byte, error)        { return appcrypto.Encrypt(key, pt, aad) }
-func Decrypt(key, nonce, ct, aad []byte) ([]byte, error)         { return appcrypto.Decrypt(key, nonce, ct, aad) }
+func GenerateKey() ([]byte, error)                        { return appcrypto.GenerateKey() }
+func GenerateKDFSalt() ([]byte, error)                    { return appcrypto.GenerateKDFSalt() }
+func ZeroBytes(b []byte)                                  { appcrypto.ZeroBytes(b) }
+func NoteAAD(noteID string) []byte                        { return appcrypto.NoteAAD(noteID) }
+func KeyWrapAAD(noteID string) []byte                     { return appcrypto.KeyWrapAAD(noteID) }
+func Encrypt(key, pt, aad []byte) ([]byte, []byte, error) { return appcrypto.Encrypt(key, pt, aad) }
+func Decrypt(key, nonce, ct, aad []byte) ([]byte, error) {
+	return appcrypto.Decrypt(key, nonce, ct, aad)
+}
 func EncryptFile(key []byte, path string, aad []byte) ([]byte, []byte, error) {
 	return appcrypto.EncryptFile(key, path, aad)
 }
@@ -68,6 +73,7 @@ func DecryptToFile(key, nonce, ct, aad []byte, outPath string) error {
 func DeriveMasterKey(password string, salt []byte, p KDFParams) ([]byte, error) {
 	return appcrypto.DeriveMasterKey(password, salt, p)
 }
+func DeriveAuthKey(masterKey []byte) ([]byte, error) { return appcrypto.DeriveAuthKey(masterKey) }
 func WrapKey(masterKey, noteKey, aad []byte) ([]byte, []byte, error) {
 	return appcrypto.WrapKey(masterKey, noteKey, aad)
 }

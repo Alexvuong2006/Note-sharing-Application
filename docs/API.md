@@ -4,7 +4,7 @@ Tài liệu này mô tả toàn bộ HTTP REST API giữa Client và Server đ�
 
 - **Base URL mặc định:** `http://127.0.0.1:8080` (hoặc `https://...` khi cấu hình TLS)
 - **Content-Type:** `application/json; charset=utf-8`
-- **Giới hạn kích thước body mặc định:** `20 MiB` (trả về `413 Payload Too Large` nếu vượt quá)
+- **Giới hạn kích thước body mặc định:** `20 MiB` JSON, tương ứng tệp gốc khoảng `14 MiB` vì Base64 làm dữ liệu to thêm 1/3 (trả về `413 Payload Too Large` nếu vượt quá)
 - **Định dạng thời gian:** RFC 3339 UTC (ví dụ: `2026-12-03T15:00:00Z`)
 - **Mã hóa dữ liệu nhị phân trong JSON:** Base64 chuẩn hoặc Base64URL (server chấp nhận cả hai khi nhận vào và trả về Base64 chuẩn hoặc Base64URL nhất quán theo từng trường).
 
@@ -35,7 +35,7 @@ Authorization: Bearer <jwt_token>
 
 - **Thuật toán:** `HS256` (server kiểm tra nghiêm ngặt thuật toán ký, từ chối `none` hoặc thuật toán khác).
 - **Claims:** `sub` (`user_id`), `usr` (`username`), `iat`, `exp`, `jti`.
-- Token thiếu, sai định dạng, sai chữ ký, sai thuật toán hoặc đã hết hạn đều trả về `401 Unauthorized` với mã `UNAUTHORIZED`.
+- Token thiếu, sai định dạng, sai chữ ký, sai thuật toán, đã hết hạn hoặc đã đăng xuất đều trả về `401 Unauthorized` với mã `UNAUTHORIZED`.
 
 ---
 
@@ -59,13 +59,20 @@ Kiểm tra server đang hoạt động.
 
 ### 3.1 `POST /api/register`
 
-Đăng ký tài khoản mới. Server lưu mật khẩu dạng `Argon2id(password + pepper, salt_16B)` (PHC string), không bao giờ lưu mật khẩu rõ.
+Đăng ký tài khoản mới. **Mật khẩu không bao giờ được gửi lên server.** Client tự tính:
+
+```text
+master_key = Argon2id(password, kdf_salt)                                  (giữ ở client)
+auth_key   = HKDF-SHA256(master_key, salt rỗng, "noteshare:auth-key:v1")   (gửi lên server)
+```
+
+Server lưu `Argon2id(HMAC(pepper, auth_key), salt_16B)` dạng chuỗi PHC. HKDF là hàm một chiều nên từ `auth_key` không tính ngược được `master_key`.
 
 **Request:**
 ```json
 {
   "username": "alice",
-  "password": "StrongPassword123!",
+  "auth_key": "<base64/base64url 32 byte>",
   "kdf_salt": "MDEyMzQ1Njc4OWFiY2RlZg",
   "public_key": "<base64/base64url 32-byte X25519 public key>",
   "encrypted_private_key": "<tùy chọn: X25519 private key đã mã hóa bằng master_key ở client>"
@@ -73,10 +80,11 @@ Kiểm tra server đang hoạt động.
 ```
 
 - `username` (bắt buộc): 3–32 ký tự, chỉ gồm chữ cái, chữ số, `.`, `_`, `-`. Kiểm tra trùng không phân biệt hoa/thường.
-- `password` (bắt buộc): 8–128 ký tự.
-- `kdf_salt` (tùy chọn): 16–64 byte mã hóa base64/base64url (dùng ở client để dẫn xuất `master_key`). Nếu client không gửi, server tự sinh ngẫu nhiên 16 byte.
+- `auth_key` (bắt buộc): giải mã ra đúng 32 byte. Độ dài mật khẩu (8–128 ký tự) do client kiểm tra vì server không thấy mật khẩu.
+- `kdf_salt` (bắt buộc): 16–64 byte mã hóa base64/base64url, chính là salt đã dùng để tính `master_key`.
 - `public_key` (tùy chọn lúc đăng ký, có thể cập nhật sau qua `PUT /api/me/keys`): nếu cung cấp phải giải mã ra đúng **32 byte** (khóa công khai X25519).
 - `encrypted_private_key` (tùy chọn): tối đa 4096 byte (client tự mã hóa trước khi gửi).
+- Trường lạ, kể cả `password`, bị từ chối với `400`.
 
 **Response `201 Created`:**
 ```json
@@ -92,20 +100,26 @@ Kiểm tra server đang hoạt động.
 **Lỗi có thể gặp:**
 - `400 BAD_REQUEST`: dữ liệu đầu vào không hợp lệ.
 - `409 USERNAME_TAKEN`: tên đăng nhập đã tồn tại.
+- `429 RATE_LIMITED`: quá 10 lượt đăng ký mỗi phút từ một địa chỉ IP (kèm `Retry-After`).
+- `503 SERVER_BUSY`: mọi suất tính Argon2id đều bận (kèm `Retry-After`).
 
 ---
 
-### 3.2 `POST /api/login`
+### 3.2 `POST /api/prelogin` và `POST /api/login`
 
-Đăng nhập và nhận JWT. Có áp dụng **rate limiting** theo địa chỉ IP và theo `username` (mặc định tối đa 5 lần đăng nhập sai trong 1 phút).
+Đăng nhập gồm hai bước. Client gọi `POST /api/prelogin` với `{"username": "alice"}` để nhận `{"kdf_salt": "..."}`, tính `auth_key` rồi gọi `POST /api/login`. Với tên chưa đăng ký, `prelogin` trả về một salt giả ổn định thay vì báo lỗi, để không lộ tài khoản nào tồn tại.
 
-**Request:**
+Đăng nhập bị giới hạn theo địa chỉ IP và theo `username` (mặc định 5 lần trong 1 phút). Lượt thử được tính **trước** khi chạy Argon2id nên các yêu cầu song song không vượt được giới hạn; đăng nhập đúng thì lượt đó được trả lại.
+
+**Request `POST /api/login`:**
 ```json
 {
   "username": "alice",
-  "password": "StrongPassword123!"
+  "auth_key": "<base64/base64url 32 byte>"
 }
 ```
+
+- `legacy_password` (tùy chọn): chỉ dùng một lần để nâng cấp tài khoản tạo từ phiên bản cũ (`client login --migrate`). Server kiểm tra mật khẩu cũ rồi thay hash bằng hash của `auth_key`. Trường này bị bỏ qua với tài khoản đã nâng cấp.
 
 **Response `200 OK`:**
 ```json
@@ -125,8 +139,9 @@ Kiểm tra server đang hoạt động.
 
 **Lỗi có thể gặp:**
 - `400 BAD_REQUEST`: thiếu trường bắt buộc.
-- `401 INVALID_CREDENTIALS`: sai tên đăng nhập hoặc mật khẩu (so sánh constant-time, chống timing attack).
-- `429 RATE_LIMITED`: đăng nhập sai quá số lần cho phép (kèm header `Retry-After`).
+- `401 INVALID_CREDENTIALS`: sai tên đăng nhập hoặc `auth_key` (so sánh constant-time, chống timing attack).
+- `429 RATE_LIMITED`: thử đăng nhập quá số lần cho phép (kèm header `Retry-After`).
+- `503 SERVER_BUSY`: mọi suất tính Argon2id đều bận (kèm header `Retry-After`).
 
 ---
 
@@ -148,17 +163,24 @@ Lấy thông tin tài khoản hiện tại (bao gồm `kdf_salt`, `public_key`, 
 
 ### 3.4 `PUT /api/me/keys` **[Auth]**
 
-Cập nhật khóa công khai X25519 và bản sao mã hóa của khóa riêng.
+Cập nhật khóa công khai X25519 và bản sao mã hóa của khóa riêng. Yêu cầu gửi lại `auth_key`: chỉ có JWT đánh cắp được thì không đủ để thay khóa danh tính (sai `auth_key` trả `401 INVALID_CREDENTIALS`).
 
 **Request:**
 ```json
 {
+  "auth_key": "<base64/base64url 32 byte>",
   "public_key": "<base64/base64url 32-byte X25519 public key>",
   "encrypted_private_key": "<base64/base64url encrypted private key>"
 }
 ```
 
 **Response `200 OK`:** Trả về đối tượng user đã cập nhật (như `GET /api/me`).
+
+### 3.5 `POST /api/logout` **[Auth]**
+
+Thu hồi JWT đang dùng. Mã `jti` được lưu vào `db.json` cho tới khi token tự hết hạn, nên token vẫn bị từ chối sau khi server khởi động lại. Các phiên khác của cùng tài khoản không bị ảnh hưởng.
+
+**Response `200 OK`:** `{"logged_out": true}`
 
 ---
 

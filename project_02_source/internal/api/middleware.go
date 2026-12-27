@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"strings"
 
 	"noteshare/internal/auth"
@@ -13,6 +15,7 @@ type ctxKey string
 const (
 	ctxKeyUserID   ctxKey = "auth_user_id"
 	ctxKeyUsername ctxKey = "auth_username"
+	ctxKeyClaims   ctxKey = "auth_claims"
 )
 
 // UserIDFromContext extracts the authenticated user's ID from ctx, if present.
@@ -25,6 +28,12 @@ func UserIDFromContext(ctx context.Context) (string, bool) {
 func UsernameFromContext(ctx context.Context) (string, bool) {
 	v, ok := ctx.Value(ctxKeyUsername).(string)
 	return v, ok && v != ""
+}
+
+// ClaimsFromContext returns the verified JWT claims of the current request, if present.
+func ClaimsFromContext(ctx context.Context) (*auth.Claims, bool) {
+	v, ok := ctx.Value(ctxKeyClaims).(*auth.Claims)
+	return v, ok && v != nil
 }
 
 func extractBearerToken(r *http.Request) (string, bool) {
@@ -59,6 +68,7 @@ func RequireAuthMiddleware(tokens *auth.TokenManager) func(http.Handler) http.Ha
 			}
 			ctx := context.WithValue(r.Context(), ctxKeyUserID, claims.Subject)
 			ctx = context.WithValue(ctx, ctxKeyUsername, claims.Username)
+			ctx = context.WithValue(ctx, ctxKeyClaims, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -95,6 +105,11 @@ func recoveryMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
+				if rec == http.ErrAbortHandler {
+					panic(rec)
+				}
+				// r.URL.Path only: the query string and body may carry user data.
+				log.Printf("panic serving %s %s: %v\n%s", r.Method, r.URL.Path, rec, debug.Stack())
 				writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "an unexpected server error occurred")
 			}
 		}()

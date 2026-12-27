@@ -66,6 +66,18 @@ func main() {
 		return jsOK(mk)
 	}))
 
+	// nsDeriveAuthKey(masterKeyB64) -> { ok, data: authKeyB64URL }
+	g.Set("nsDeriveAuthKey", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return jsErr("nsDeriveAuthKey requires (masterKeyB64)")
+		}
+		authKey, err := DeriveAuthKeyB64(args[0].String())
+		if err != nil {
+			return jsErr(err.Error())
+		}
+		return jsOK(authKey)
+	}))
+
 	// nsGenerateRegistrationMaterial(username, password) -> { ok, data: JSON }
 	g.Set("nsGenerateRegistrationMaterial", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) < 2 {

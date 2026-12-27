@@ -54,9 +54,11 @@ func NewServerWithOptions(store storage.Store, authSvc *auth.Service, shareReg S
 	// Health & Auth (public)
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("POST /api/register", s.handleRegister)
+	mux.HandleFunc("POST /api/prelogin", s.handlePrelogin)
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 
-	// Authenticated profile & keys
+	// Authenticated session, profile & keys
+	mux.Handle("POST /api/logout", wrapAuth(s.handleLogout))
 	mux.Handle("GET /api/me", wrapAuth(s.handleGetMe))
 	mux.Handle("PUT /api/me/keys", wrapAuth(s.handleUpdateKeys))
 

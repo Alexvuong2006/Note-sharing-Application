@@ -16,6 +16,7 @@ import (
 // RegistrationMaterial contains the client-generated salt and X25519 key material
 // sent to POST /api/register. Plaintext passwords and raw private keys are never returned.
 type RegistrationMaterial struct {
+	AuthKey             string `json:"auth_key"`
 	KDFSalt             string `json:"kdf_salt"`
 	PublicKey           string `json:"public_key"`
 	EncryptedPrivateKey string `json:"encrypted_private_key"`
@@ -85,6 +86,21 @@ func deriveMasterKeyWithParams(password, kdfSaltB64 string, params appcrypto.KDF
 	return base64.StdEncoding.EncodeToString(masterKey), nil
 }
 
+// DeriveAuthKeyB64 derives the login credential from master_key (HKDF-SHA256), as in the CLI.
+func DeriveAuthKeyB64(masterKeyB64 string) (string, error) {
+	masterKey, err := decodeBase64Flexible(masterKeyB64)
+	if err != nil {
+		return "", fmt.Errorf("invalid master_key: %w", err)
+	}
+	defer appcrypto.ZeroBytes(masterKey)
+	authKey, err := appcrypto.DeriveAuthKey(masterKey)
+	if err != nil {
+		return "", err
+	}
+	defer appcrypto.ZeroBytes(authKey)
+	return base64.RawURLEncoding.EncodeToString(authKey), nil
+}
+
 // GenerateRegistrationMaterial creates a fresh 16-byte kdf_salt, derives master_key,
 // generates an X25519 identity keypair, and seals the private key under master_key.
 func GenerateRegistrationMaterial(username, password string) (RegistrationMaterial, error) {
@@ -115,7 +131,14 @@ func generateRegistrationMaterialWithParams(username, password string, params ap
 		return RegistrationMaterial{}, err
 	}
 
+	authKey, err := appcrypto.DeriveAuthKey(masterKey)
+	if err != nil {
+		return RegistrationMaterial{}, err
+	}
+	defer appcrypto.ZeroBytes(authKey)
+
 	return RegistrationMaterial{
+		AuthKey:             base64.RawURLEncoding.EncodeToString(authKey),
 		KDFSalt:             base64.RawURLEncoding.EncodeToString(salt),
 		PublicKey:           base64.RawURLEncoding.EncodeToString(privKey.PublicKey().Bytes()),
 		EncryptedPrivateKey: base64.StdEncoding.EncodeToString(sealedPriv),

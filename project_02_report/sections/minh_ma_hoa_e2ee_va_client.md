@@ -31,7 +31,8 @@ flowchart TD
 
 - **Sinh khóa & Nonce:** Mỗi ghi chú sinh `note_key` 256-bit độc lập và `nonce` 96-bit (12 byte) ngẫu nhiên từ `crypto/rand`. Do mỗi `note_key` chỉ mã hóa đúng một ghi chú, nguy cơ tái sử dụng cặp `(key, nonce)` bị triệt tiêu theo thiết kế.
 - **Bảo vệ khóa ghi chú (`WrapKey` / `UnwrapKey`):** `master_key` được dẫn xuất từ mật khẩu người dùng và `kdf_salt` bằng **Argon2id** (`64 MiB, t=2, p=4`). `note_key` được bọc bằng `master_key` kèm `AAD = "noteshare:keywrap:v1:" + note_id`. Máy chủ chỉ lưu `wrapped_key`, `wrapped_key_nonce`, `ciphertext`, `nonce` — không bao giờ nhận được `master_key` hay `note_key` ở dạng rõ.
-- **Xóa khóa khỏi bộ nhớ:** Mọi vùng đệm nhạy cảm (`pwBytes`, `master_key`, `note_key`, `plaintext` tạm) đều được ghi đè bằng `0` (`ZeroBytes`) ngay sau khi hoàn tất thao tác nhờ cơ chế `defer`, giảm thiểu thời gian tồn tại của bí mật trong RAM.
+- **Tách khóa đăng nhập:** `auth_key = HKDF-SHA256(master_key, "noteshare:auth-key:v1")` là giá trị duy nhất gửi lên máy chủ khi đăng ký/đăng nhập. HKDF là hàm một chiều nên máy chủ không tính ngược được `master_key`.
+- **Xóa khóa khỏi bộ nhớ:** Các vùng đệm do chương trình quản lý (`pwBytes`, `master_key`, `note_key`, `session_key`, `plaintext` tạm) được ghi đè bằng `0` (`ZeroBytes`) ngay sau khi dùng nhờ cơ chế `defer`. Đây là biện pháp giảm thiểu, không phải bảo đảm tuyệt đối: chuỗi mật khẩu trong Go/JavaScript, đối tượng khóa riêng của `crypto/ecdh` và các bản sao do bộ thu gom rác tạo ra không ghi đè được.
 
 ---
 
@@ -57,13 +58,16 @@ Phân hệ `internal/e2ee` triển khai chia sẻ trực tiếp giữa hai ngư�
 3. **Quy trình nhận và giải mã (`DecryptFromSender`):**
    - Người nhận mở khóa `recipient_priv` từ tệp mã hóa cục bộ (hoặc bản sao mã hóa từ `/api/me`) bằng `master_key`.
    - Tái tạo `shared_secret = X25519(recipient_priv, eph_pub)` và `session_key = HKDF-SHA256(shared_secret, salt, info)`.
-   - Mở khóa `note_key`, giải mã bản mã ghi chú, xóa sạch `shared_secret`, `session_key`, `note_key` khỏi RAM và xóa gói tin trên hộp thư máy chủ sau khi nhận thành công.
+   - Mở khóa `note_key`, giải mã bản mã ghi chú, xóa sạch `shared_secret`, `session_key`, `note_key` khỏi RAM. Tệp được ghi và `fsync` xuống đĩa xong mới xóa gói tin trên hộp thư máy chủ; ghi lỗi thì bản trên máy chủ được giữ nguyên.
+   - Máy khách so `message_id` trả về với mã đã yêu cầu, nên máy chủ không thể tráo một gói tin hợp lệ khác.
 
 ---
 
 ## 3. Ứng dụng Client CLI (`cmd/client`, `internal/client`)
 
-- Cung cấp đầy đủ các lệnh dòng lệnh: `register`, `login`, `upload`, `download`, `send` (hỗ trợ gửi từ `note_id` đã tải lên hoặc trực tiếp từ tập tin với `--file`, kèm `--expire`), `receive` (liệt kê hộp thư hoặc tải + giải mã gói tin E2EE), `list`, và `delete`.
+- Cung cấp đầy đủ các lệnh dòng lệnh: `register`, `login`, `upload`, `download`, `send` (hỗ trợ gửi từ `note_id` đã tải lên hoặc trực tiếp từ tập tin với `--file`, kèm `--expire`), `receive` (liệt kê hộp thư hoặc tải + giải mã gói tin E2EE), `list`, `delete` và `logout` (thu hồi JWT trên máy chủ rồi xóa phiên cục bộ).
+- Tên tệp do người khác đặt được làm sạch cho cả Windows lẫn Linux (ký tự điều khiển, `:`, tên thiết bị như `CON`). Tệp có sẵn không bao giờ bị ghi đè trừ khi có `--force`.
+- Khóa người nhận được ghim ngay từ lần gửi đầu tiên (TOFU) kèm lời nhắc đối chiếu; tệp `known_peers.json` hỏng thì dừng gửi thay vì bỏ qua kiểm tra.
 - Phiên làm việc (`session.json`) chỉ lưu JWT, `kdf_salt`, `public_key` và URL máy chủ với quyền `0600`; **tuyệt đối không lưu mật khẩu rõ hay `master_key` xuống đĩa**.
 - Xuất lớp vỏ `pkg/clientapp` tương tự `pkg/serverapp` để bộ kiểm thử tích hợp trong `project_02_test` kiểm chứng đầy đủ luồng end-to-end giữa Client và Server qua `httptest`.
 
@@ -82,4 +86,4 @@ Phân hệ `internal/e2ee` triển khai chia sẻ trực tiếp giữa hai ngư�
    - *Giải pháp:* Tạo facade mỏng `pkg/clientapp` tái xuất các hàm mật mã và `Client`, giúp `project_02_test/crypto_e2ee_client_test.go` kiểm thử trọn vẹn từ thuật toán đơn lẻ đến luồng Client–Server thực tế và xác minh trực tiếp rằng tệp trên đĩa của máy chủ không hề chứa dữ liệu gốc.
 4. **Ghi chú đo đạc & định hướng cải tiến (đóng góp cho M8 & Cải tiến tương lai):**
    - *Đo đạc hiệu năng & overhead:* Khi tổng hợp báo cáo PDF (M8), bổ sung số liệu benchmark cho AES-256-GCM (tệp 1 MiB / 10 MiB; chi phí phụ trợ cố định chỉ +28 byte gồm 12 byte nonce + 16 byte thẻ xác thực GHASH) và thời gian dẫn xuất Argon2id (`64 MiB, t=2, p=4`).
-   - *Ẩn mật khẩu nhập tương tác trên TTY:* Hiện CLI dùng `bufio.Reader` từ thư viện chuẩn để không kéo thêm phụ thuộc ngoài; hướng cải tiến có thể tích hợp `golang.org/x/term` để tắt echo ký tự khi nhập mật khẩu trên terminal.
+   - *Ẩn mật khẩu nhập tương tác trên TTY:* CLI tắt echo của terminal bằng `golang.org/x/sys` khi nhập mật khẩu trên terminal.

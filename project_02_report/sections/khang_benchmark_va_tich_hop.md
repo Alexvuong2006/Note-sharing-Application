@@ -41,7 +41,7 @@
 
 ## 2. Kết quả kiểm thử tích hợp end-to-end bằng tệp thực thi thật (`server.exe` & `client.exe`)
 
-Ngoài bộ kiểm thử tự động trong bộ nhớ (**32/32 unit test** tại `project_02_source` và **17/17 integration test** tại `project_02_test`, tổng cộng **49/49 PASS** kể cả với cờ `-race`), nhóm đã biên dịch ra hai tệp thực thi độc lập (`bin/server.exe` và `bin/client.exe`), khởi chạy máy chủ thực tế trên cổng TCP nội bộ (`127.0.0.1:18089`) và kiểm chứng toàn bộ 8 kịch bản nghiệp vụ liên hoàn:
+Ngoài bộ kiểm thử tự động trong bộ nhớ (**44/44 unit test** tại `project_02_source` và **24/24 integration test** tại `project_02_test`, tổng cộng **68/68 PASS** kể cả với cờ `-race`), nhóm đã biên dịch ra hai tệp thực thi độc lập (`bin/server.exe` và `bin/client.exe`), khởi chạy máy chủ thực tế trên cổng TCP nội bộ (`127.0.0.1:18089`) và kiểm chứng toàn bộ 8 kịch bản nghiệp vụ liên hoàn:
 
 | Bước | Kịch bản kiểm thử thực tế qua CLI | Kết quả xác minh | Trạng thái |
 |---|---|---|---|
@@ -54,3 +54,5 @@ Ngoài bộ kiểm thử tự động trong bộ nhớ (**32/32 unit test** tạ
 | 6 | Tạo URL `--require-auth`, kiểm tra `list --shares` và thu hồi (`client revoke`) | Ẩn danh bị chặn `401 UNAUTHORIZED`; `bob` đã đăng nhập mở thành công; `list --shares` hiển thị `unlimited`; sau khi `revoke`, mở lại bị chặn `410 SHARE_REVOKED` | Đạt |
 | 7 | `alice` gửi ghi chú E2EE cho `bob` (`client send --to bob`) và `bob` nhận (`client receive`) | Tệp giải mã bởi `bob` khớp 100% SHA-256 với tệp gốc; hộp thư tự xóa sau khi nhận | Đạt |
 | 8 | `alice` xóa ghi chú (`client delete`) và liệt kê lại (`client list`) | Ghi chú và các liên kết chia sẻ gắn kèm bị xóa sạch (`No notes found.`) | Đạt |
+
+Giao diện Web cũng được kiểm tra thủ công trên Chrome với `server.exe` thật (Windows, Go 1.27.1): đăng ký, đăng nhập và tải lên ghi chú thành công; mở liên kết có `max_views=1` lần đầu giải mã đúng, lần hai bị chặn 410 (`SHARE_VIEW_LIMIT_REACHED`); sau khi đăng xuất, JWT cũ bị từ chối 401.

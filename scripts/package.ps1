@@ -48,6 +48,18 @@ try {
         Remove-Item -Recurse -Force $RuntimeDataDir
     }
 
+    # Kem thu vien ngoai trong vendor/ de nguoi cham bien dich duoc khi khong co mang.
+    # Tao luc dong goi (khong commit) vi vendor/ cua project_02_test chua ban sao cua module noteshare.
+    foreach ($module in @("project_02_test", "project_02_source")) {
+        Push-Location (Join-Path $StagingDir $module)
+        try {
+            go mod vendor
+            if ($LASTEXITCODE -ne 0) { throw "go mod vendor that bai trong $module" }
+        } finally {
+            Pop-Location
+        }
+    }
+
     # Loai bo du lieu tam / tep nhay cam / binary bien dich san neu co (bao gom artifact WASM build tu cmd/wasm)
     Get-ChildItem -Path $StagingDir -Recurse -File -Include "*.db","*.db-wal","*.db-shm","*.exe","*.out","*.test","*.wasm","wasm_exec.js",".env","*.env","*.key","*.key.enc","db.json","session.json","known_peers.json" | Remove-Item -Force -ErrorAction SilentlyContinue
 

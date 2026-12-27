@@ -482,7 +482,7 @@
         ]);
         const noteKeyB64Url = await Crypto.unwrapNoteKey(
           masterKey,
-          fullNote.note_id,
+          note.note_id,
           fullNote.wrapped_key,
           fullNote.wrapped_key_nonce
         );
@@ -705,6 +705,8 @@
             msg = "Liên kết chia sẻ đã bị chủ sở hữu thu hồi (410 Gone).";
           } else if (err.code === "SHARE_VIEW_LIMIT_REACHED") {
             msg = "Liên kết chia sẻ đã đạt giới hạn số lượt xem cho phép (410 Gone).";
+          } else if (err.code === "SHARE_GONE") {
+            msg = "Liên kết chia sẻ đã hết hạn, bị thu hồi hoặc đã bị xóa (410 Gone).";
           } else {
             msg = "Liên kết chia sẻ đã hết hạn hiệu lực (410 Gone).";
           }

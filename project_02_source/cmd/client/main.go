@@ -5,12 +5,16 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
 	"time"
 
 	"noteshare/internal/client"
 	"noteshare/internal/e2ee"
 )
+
+// stdin is shared so that a second prompt does not lose input buffered by the first.
+var stdin = bufio.NewReader(os.Stdin)
 
 func main() {
 	if len(os.Args) < 2 {
@@ -31,6 +35,8 @@ func main() {
 		err = runRegister(defaultServer, defaultConfigDir, args)
 	case "login":
 		err = runLogin(defaultServer, defaultConfigDir, args)
+	case "logout":
+		err = runLogout(defaultServer, defaultConfigDir, args)
 	case "upload":
 		err = runUpload(defaultServer, defaultConfigDir, args)
 	case "download":
@@ -74,20 +80,26 @@ Usage:
 
 Commands:
   register  -u <user> [-p <pass>]                Register account & generate X25519 keypair
-  login     -u <user> [-p <pass>]                Login and save JWT session locally
+  login     -u <user> [-p <pass>] [--migrate]    Login and save JWT session locally
+                                                 (--migrate upgrades an account made by an older version)
+  logout                                         Revoke the session and delete it locally
   upload    [-p <pass>] <file_path>              Encrypt file with AES-256-GCM and upload
-  download  [-p <pass>] [-o <out>] <note_id>     Download and decrypt a note
+  download  [-p <pass>] [-o <out>] [--force] <note_id>
+                                                 Download and decrypt a note
   send      --to <user> [-p <pass>] [--file] [--expire 24h] <note_id|file>
                                                  Send note via E2EE (X25519 + HKDF-SHA256)
-  receive   [-p <pass>] [-o <out>] [--keep] [message_id]
+  receive   [-p <pass>] [-o <out>] [--force] [--keep] [message_id]
                                                  List inbox or decrypt an E2EE message
   list      [--shares]                           List your uploaded notes (and share status)
   share     [-p <pass>] [--expire 24h] [--max-views 0] [--require-auth] <note_id>
                                                  Create a temporary share URL (#k=...)
-  open      [-o <out>] <share_url>               Download & decrypt a note from a share URL
-  revoke       <share_id>                           Revoke a temporary share link
-  delete       <note_id>                            Delete one of your notes
-  fingerprint  [--accept-new] [username]            Show your X25519 key fingerprint & pin/verify peer Safety Number
+  open      [-o <out>] [--force] <share_url>     Download & decrypt a note from a share URL
+  revoke    <share_id>                           Revoke a temporary share link
+  delete    <note_id>                            Delete one of your notes
+  fingerprint [--accept-new] [username]          Show your X25519 key fingerprint & pin/verify peer Safety Number
+
+Existing files are never replaced unless --force is given. Omit -p to type the password without
+it being shown on screen or stored in the shell history.
 
 Common flags (supported on every command):
   --server <url>        Server base URL (env: NOTESHARE_SERVER, default: http://127.0.0.1:8080)
@@ -102,19 +114,46 @@ func envOrDefault(key, fallback string) string {
 }
 
 func resolvePassword(flagVal string) (string, error) {
+	pw, _, err := readPassword(flagVal, "Password: ")
+	return pw, err
+}
+
+// readPassword returns the password and whether it was typed at a terminal prompt.
+func readPassword(flagVal, prompt string) (pw string, typed bool, err error) {
 	if flagVal != "" {
-		return flagVal, nil
+		return flagVal, false, nil
 	}
 	if env := os.Getenv("NOTESHARE_PASSWORD"); env != "" {
-		return env, nil
+		return env, false, nil
 	}
-	fmt.Fprint(os.Stderr, "Password: ")
-	reader := bufio.NewReader(os.Stdin)
-	line, err := reader.ReadString('\n')
+	fmt.Fprint(os.Stderr, prompt)
+	restore, isTerminal := disableEcho(os.Stdin)
+	if isTerminal {
+		// Ctrl+C must not leave the user's terminal with echo switched off.
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, os.Interrupt)
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-sigs:
+				restore()
+				fmt.Fprintln(os.Stderr)
+				os.Exit(130)
+			case <-done:
+			}
+		}()
+		defer func() {
+			signal.Stop(sigs)
+			close(done)
+			restore()
+			fmt.Fprintln(os.Stderr)
+		}()
+	}
+	line, err := stdin.ReadString('\n')
 	if err != nil && len(line) == 0 {
-		return "", fmt.Errorf("read password: %w", err)
+		return "", isTerminal, fmt.Errorf("read password: %w", err)
 	}
-	return strings.TrimRight(line, "\r\n"), nil
+	return strings.TrimRight(line, "\r\n"), isTerminal, nil
 }
 
 func runRegister(defaultServer, defaultConfigDir string, args []string) error {
@@ -132,9 +171,18 @@ func runRegister(defaultServer, defaultConfigDir string, args []string) error {
 	if *username == "" {
 		return fmt.Errorf("usage: client register -u <username> [-p <password>]")
 	}
-	pw, err := resolvePassword(*password)
+	pw, typed, err := readPassword(*password, "Password: ")
 	if err != nil {
 		return err
+	}
+	if typed {
+		again, _, err := readPassword("", "Repeat password: ")
+		if err != nil {
+			return err
+		}
+		if again != pw {
+			return fmt.Errorf("passwords do not match")
+		}
 	}
 
 	c := client.New(*serverURL, *configDir)
@@ -156,7 +204,8 @@ func runLogin(defaultServer, defaultConfigDir string, args []string) error {
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
 	username := fs.String("u", "", "username")
 	password := fs.String("p", "", "password")
-	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
+	migrate := fs.Bool("migrate", false, "upgrade an account created by an older version (sends the password to the server once)")
+	if err := fs.Parse(reorderArgs(args, map[string]bool{"migrate": true})); err != nil {
 		return err
 	}
 	if *username == "" && fs.NArg() > 0 {
@@ -171,7 +220,11 @@ func runLogin(defaultServer, defaultConfigDir string, args []string) error {
 	}
 
 	c := client.New(*serverURL, *configDir)
-	sess, err := c.Login(*username, pw)
+	login := c.Login
+	if *migrate {
+		login = c.LoginMigrating
+	}
+	sess, err := login(*username, pw)
 	if err != nil {
 		return err
 	}
@@ -181,6 +234,20 @@ func runLogin(defaultServer, defaultConfigDir string, args []string) error {
 			fmt.Printf("X25519 key fingerprint: %s\n", fp)
 		}
 	}
+	return nil
+}
+
+func runLogout(defaultServer, defaultConfigDir string, args []string) error {
+	fs := flag.NewFlagSet("logout", flag.ContinueOnError)
+	serverURL := fs.String("server", defaultServer, "server base URL")
+	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
+	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
+		return err
+	}
+	if err := client.New(*serverURL, *configDir).Logout(); err != nil {
+		return err
+	}
+	fmt.Println("Logged out; the session token has been revoked.")
 	return nil
 }
 
@@ -215,11 +282,12 @@ func runDownload(defaultServer, defaultConfigDir string, args []string) error {
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
 	password := fs.String("p", "", "account password (to derive master_key)")
 	outPath := fs.String("o", "", "output file path (default: original filename)")
-	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
+	force := fs.Bool("force", false, "replace the output file if it already exists")
+	if err := fs.Parse(reorderArgs(args, map[string]bool{"force": true})); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: client download [-p <password>] [-o <output_path>] <note_id>")
+		return fmt.Errorf("usage: client download [-p <password>] [-o <output_path>] [--force] <note_id>")
 	}
 	pw, err := resolvePassword(*password)
 	if err != nil {
@@ -227,6 +295,7 @@ func runDownload(defaultServer, defaultConfigDir string, args []string) error {
 	}
 
 	c := client.New(*serverURL, *configDir)
+	c.Overwrite = *force
 	savedPath, err := c.DownloadNote(fs.Arg(0), pw, *outPath)
 	if err != nil {
 		return err
@@ -277,6 +346,11 @@ func runSend(defaultServer, defaultConfigDir string, args []string) error {
 	if err != nil {
 		return err
 	}
+	if meta.RecipientKeyIsNew {
+		fmt.Fprintf(os.Stderr, "Note: first message to %q, so their key %s was pinned without verification.\n"+
+			"      Compare it with them over another channel: client fingerprint %s\n",
+			meta.RecipientUsername, meta.RecipientFingerprint, *recipient)
+	}
 	fmt.Printf("Sent E2EE note to %q: message_id=%s filename=%q bytes=%d\n", meta.RecipientUsername, meta.MessageID, meta.Filename, meta.SizeBytes)
 	return nil
 }
@@ -287,12 +361,14 @@ func runReceive(defaultServer, defaultConfigDir string, args []string) error {
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
 	password := fs.String("p", "", "account password (to unlock X25519 private key)")
 	outPath := fs.String("o", "", "output file path (default: original filename)")
+	force := fs.Bool("force", false, "replace the output file if it already exists")
 	keep := fs.Bool("keep", false, "keep message on server after decrypting")
-	if err := fs.Parse(reorderArgs(args, map[string]bool{"keep": true})); err != nil {
+	if err := fs.Parse(reorderArgs(args, map[string]bool{"keep": true, "force": true})); err != nil {
 		return err
 	}
 
 	c := client.New(*serverURL, *configDir)
+	c.Overwrite = *force
 	if fs.NArg() == 0 {
 		items, err := c.ListInbox()
 		if err != nil {
@@ -308,7 +384,7 @@ func runReceive(defaultServer, defaultConfigDir string, args []string) error {
 				exp = item.ExpiresAt.Format(time.RFC3339)
 			}
 			fmt.Printf("%s  from=%-12s  file=%-24s  bytes=%d  expires=%s\n",
-				item.MessageID, item.SenderUsername, item.Filename, item.SizeBytes, exp)
+				item.MessageID, item.SenderUsername, client.SafeDisplay(item.Filename), item.SizeBytes, exp)
 		}
 		return nil
 	}
@@ -318,11 +394,10 @@ func runReceive(defaultServer, defaultConfigDir string, args []string) error {
 		return err
 	}
 	savedPath, err := c.ReceiveInbox(fs.Arg(0), pw, *outPath, !*keep)
-	if err != nil {
-		return err
+	if savedPath != "" {
+		fmt.Printf("Decrypted E2EE message and saved to %s\n", savedPath)
 	}
-	fmt.Printf("Decrypted E2EE message and saved to %s\n", savedPath)
-	return nil
+	return err
 }
 
 func runList(defaultServer, defaultConfigDir string, args []string) error {
@@ -344,7 +419,7 @@ func runList(defaultServer, defaultConfigDir string, args []string) error {
 	}
 	for _, n := range notes {
 		fmt.Printf("%s  file=%-24s  bytes=%-8d  active_shares=%d  created=%s\n",
-			n.NoteID, n.Filename, n.SizeBytes, n.ActiveShares, n.CreatedAt.Format(time.RFC3339))
+			n.NoteID, client.SafeDisplay(n.Filename), n.SizeBytes, n.ActiveShares, n.CreatedAt.Format(time.RFC3339))
 		if *showShares || n.ActiveShares > 0 {
 			shares, err := c.ListShares(n.NoteID)
 			if err != nil {
@@ -408,13 +483,15 @@ func runOpen(defaultServer, defaultConfigDir string, args []string) error {
 	serverURL := fs.String("server", defaultServer, "server base URL")
 	configDir := fs.String("config-dir", defaultConfigDir, "local config directory")
 	outPath := fs.String("o", "", "output file path (default: original filename)")
-	if err := fs.Parse(reorderArgs(args, nil)); err != nil {
+	force := fs.Bool("force", false, "replace the output file if it already exists")
+	if err := fs.Parse(reorderArgs(args, map[string]bool{"force": true})); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: client open [-o <out>] <share_url>")
+		return fmt.Errorf("usage: client open [-o <out>] [--force] <share_url>")
 	}
 	c := client.New(*serverURL, *configDir)
+	c.Overwrite = *force
 	savedPath, err := c.OpenShareURL(fs.Arg(0), *outPath)
 	if err != nil {
 		return err

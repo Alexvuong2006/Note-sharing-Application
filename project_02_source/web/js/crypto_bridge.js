@@ -10,7 +10,7 @@
 
   function getWorker() {
     if (!worker) {
-      const workerUrl = new URL("./js/crypto_worker.js?v=20261224", document.baseURI).href;
+      const workerUrl = new URL("./js/crypto_worker.js?v=20261226", document.baseURI).href;
       worker = new Worker(workerUrl);
       worker.onmessage = (event) => {
         const { id, ok, data, error } = event.data || {};
@@ -80,6 +80,10 @@
       return callWorker("deriveMasterKey", { password, kdfSalt });
     },
 
+    async deriveAuthKey(masterKey) {
+      return callWorker("deriveAuthKey", { masterKey });
+    },
+
     async generateRegistrationMaterial(username, password) {
       return callWorker("generateRegistrationMaterial", { username, password });
     },
@@ -133,7 +137,11 @@
       );
     },
 
-    async decryptE2EE(masterKey, username, encryptedPrivateKey, envelope) {
+    async decryptE2EE(masterKey, username, encryptedPrivateKey, expectedMessageID, envelope) {
+      // A swapped but valid message would decrypt under its own ID, so check the requested one.
+      if (!expectedMessageID || envelope.message_id !== expectedMessageID) {
+        throw new Error("Máy chủ trả về gói tin khác với gói tin đã yêu cầu.");
+      }
       const ct = base64ToBytes(envelope.ciphertext);
       const cipherBuffer = ct.buffer;
       const plainBuf = await callWorker(
@@ -142,7 +150,7 @@
           masterKey,
           username,
           encryptedPrivateKey,
-          messageID: envelope.message_id,
+          messageID: expectedMessageID,
           ephemeralPublicKey: envelope.ephemeral_public_key,
           encryptedNoteKey: envelope.encrypted_note_key || "",
           keyNonce: envelope.key_nonce || "",

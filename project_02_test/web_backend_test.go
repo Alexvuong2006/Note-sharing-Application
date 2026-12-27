@@ -197,4 +197,3 @@ func TestShareContentNegotiationHTMLDoesNotConsumeViews(t *testing.T) {
 		t.Fatalf("unexpected 410 error body: %+v (%v)", errBody, err)
 	}
 }
-

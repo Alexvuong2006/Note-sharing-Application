@@ -25,6 +25,12 @@ type Store interface {
 	GetUserByID(id string) (User, error)
 	GetUserByUsername(username string) (User, error)
 	UpdateUserKeys(userID, publicKey, encryptedPrivateKey string) (User, error)
+	UpdateUserCredential(userID, passwordHash, authScheme string) (User, error)
+
+	// Revoked JWT IDs (kept until the token would have expired anyway)
+	RevokeToken(jti string, expiresAt time.Time) error
+	IsTokenRevoked(jti string) bool
+	PurgeExpiredTokenRevocations(now time.Time) (int, error)
 
 	// Notes
 	CreateNote(n Note, ciphertext []byte) error
@@ -52,4 +58,3 @@ type Store interface {
 	DeleteInboxMessage(messageID string) error
 	PurgeExpiredInbox(now time.Time) (int, error)
 }
-

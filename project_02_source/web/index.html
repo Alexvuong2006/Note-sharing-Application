@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <base href="./">
   <title>NoteShare — Zero-Knowledge Note Sharing</title>
-  <link rel="stylesheet" href="./css/styles.css?v=20261224">
+  <link rel="stylesheet" href="./css/styles.css?v=20261226">
 </head>
 <body>
   <div class="app-shell">
@@ -60,7 +60,7 @@
           <h1>Chia sẻ ghi chú theo mô hình Zero-Knowledge</h1>
           <p class="lead">
             Mọi tệp tin được mã hóa trực tiếp trên trình duyệt bằng <strong>AES-256-GCM</strong> trước khi tải lên.
-            Máy chủ chỉ lưu bản mã, khóa đã bọc và băm mật khẩu Argon2id (kèm salt/pepper), không bao giờ lưu mật khẩu rõ hay biết khóa giải mã và nội dung ghi chú.
+            Máy chủ chỉ lưu bản mã, khóa đã bọc và băm Argon2id của khóa đăng nhập <code class="mono">auth_key</code>. Mật khẩu và <code class="mono">master_key</code> không rời khỏi trình duyệt.
           </p>
           <dl class="spec-list">
             <div>
@@ -299,9 +299,9 @@
     <span id="busy-text">Đang xử lý mật mã...</span>
   </div>
 
-  <script src="./js/api.js?v=20261224"></script>
-  <script src="./js/crypto_bridge.js?v=20261224"></script>
-  <script src="./js/app.js?v=20261224"></script>
-  <script src="./js/share_ui.js?v=20261224"></script>
+  <script src="./js/api.js?v=20261226"></script>
+  <script src="./js/crypto_bridge.js?v=20261226"></script>
+  <script src="./js/app.js?v=20261226"></script>
+  <script src="./js/share_ui.js?v=20261226"></script>
 </body>
 </html>

@@ -36,7 +36,8 @@ http://127.0.0.1:8080/s/4f8c9a12b3d4e5f678901234567890ab_9e8d7c6b5a4f3e2d1c0b9a8
   ```text
   hmac_tag = Truncate_16B(HMAC-SHA256(share_hmac_secret, "noteshare:share-token:v1:" + random_token_hex))
   ```
-- Ngoài ra, bản ghi `Share` trong cơ sở dữ liệu lưu thêm trường `token_hmac = hex(HMAC-SHA256(share_hmac_secret, share_id + ":" + note_id + ":" + owner_id))` để xác minh tính toàn vẹn ràng buộc giữa token với ghi chú và chủ sở hữu.
+- Ngoài ra, bản ghi `Share` lưu thêm trường `token_hmac`, là HMAC-SHA256 trên **toàn bộ chính sách truy cập**: `share_id`, `note_id`, `owner_id`, `expires_at`, `max_views`, `require_auth`. Mỗi trường được ghi kèm độ dài để không thể ghép nhầm. Nhờ đó người sửa được `db.json` cũng không gia hạn link, nới số lượt xem hay bỏ yêu cầu đăng nhập được.
+- `view_count` và `revoked` thay đổi trong lúc dùng nên không nằm trong HMAC: người ghi được vào `db.json` vẫn có thể đặt lại hai trường này.
 - Mọi phép so sánh chữ ký HMAC đều dùng hàm thời gian hằng (`hmac.Equal`) nhằm tránh tấn công *timing side-channel*.
 
 ---
@@ -53,7 +54,7 @@ http://127.0.0.1:8080/s/4f8c9a12b3d4e5f678901234567890ab_9e8d7c6b5a4f3e2d1c0b9a8
 | `view_count` | `int` | Số lượt đã truy cập thành công |
 | `require_auth` | `bool` | Nếu `true`, người mở link phải gửi JWT hợp lệ (`Authorization: Bearer ...`) |
 | `revoked` | `bool` | Đánh dấu đã bị chủ sở hữu thu hồi |
-| `token_hmac` | `string` | HMAC-SHA256 ràng buộc `share_id`, `note_id`, `owner_id` |
+| `token_hmac` | `string` | HMAC-SHA256 ràng buộc `share_id`, `note_id`, `owner_id`, `expires_at`, `max_views`, `require_auth` |
 | `created_at` | `time.Time` | Thời điểm tạo liên kết (UTC) |
 
 ---
@@ -141,12 +142,12 @@ Xác thực liên kết chia sẻ và trả về dữ liệu mã hóa (`cipherte
 
 **Thứ tự kiểm tra:**
 1. Kiểm tra định dạng & chữ ký HMAC của `share_id` → sai chữ ký trả `403 FORBIDDEN` (`INVALID_SHARE_TOKEN`).
-2. Tra cứu `Share` trong `Store` → không tồn tại trả `404 NOT_FOUND` (`SHARE_NOT_FOUND`).
+2. Tra cứu `Share` trong `Store` → không còn bản ghi trả `410 GONE` (`SHARE_GONE`). Chữ ký hợp lệ chứng tỏ link từng tồn tại và đã bị dọn dẹp, nên mã trạng thái không đổi từ `410` thành `404` sau khi dọn.
 3. Kiểm tra `token_hmac` trong `Store` → không khớp trả `403 FORBIDDEN` (`INVALID_SHARE_TOKEN`).
 4. Nếu `share.RequireAuth == true` và request chưa có JWT hợp lệ → trả `401 UNAUTHORIZED` (`UNAUTHORIZED`) **trước khi tăng `view_count`**.
 5. Kiểm tra trạng thái hoạt động (`revoked`, `expires_at <= now`, `max_views > 0 && view_count >= max_views`):
    - Nếu đã thu hồi, hết hạn hoặc hết lượt xem → trả `410 GONE` (`SHARE_EXPIRED` / `SHARE_REVOKED` / `SHARE_VIEW_LIMIT_REACHED`).
-6. Tăng `view_count` nguyên tử qua `store.IncrementShareViews(shareID, now)` và tải `ciphertext` của ghi chú.
+6. Tăng `view_count` nguyên tử qua `store.IncrementShareViews(shareID, now)` và tải `ciphertext` của ghi chú. Nếu một yêu cầu khác vừa dùng hết lượt hoặc vừa thu hồi link, server đọc lại bản ghi để trả đúng nguyên nhân.
 7. Trả `200 OK`:
 ```json
 {

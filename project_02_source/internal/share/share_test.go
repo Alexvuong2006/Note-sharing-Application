@@ -120,14 +120,15 @@ func TestCleanupGoroutinePurgesExpiredShares(t *testing.T) {
 	}
 
 	shID, _ := svc.GenerateShareID()
-	if err := store.CreateShare(storage.Share{
+	sh := storage.Share{
 		ID:        shID,
 		NoteID:    "note_1234567890abcdef",
 		OwnerID:   "user_1",
 		ExpiresAt: now.Add(-1 * time.Minute), // already expired
-		TokenHMAC: svc.ComputeRecordHMAC(shID, "note_1234567890abcdef", "user_1"),
 		CreatedAt: now.Add(-10 * time.Minute),
-	}); err != nil {
+	}
+	sh.TokenHMAC = svc.ComputeRecordHMAC(sh)
+	if err := store.CreateShare(sh); err != nil {
 		t.Fatalf("CreateShare: %v", err)
 	}
 
@@ -146,4 +147,42 @@ func TestCleanupGoroutinePurgesExpiredShares(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("expected expired share %q to be purged by cleanup goroutine", shID)
+}
+
+func TestRecordHMACCoversAccessPolicy(t *testing.T) {
+	svc, err := NewService([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	base := storage.Share{
+		ID: "share_1", NoteID: "note_1", OwnerID: "user_1",
+		ExpiresAt: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC),
+		MaxViews:  1, RequireAuth: true,
+	}
+	base.TokenHMAC = svc.ComputeRecordHMAC(base)
+	if !svc.VerifyRecordHMAC(base) {
+		t.Fatal("expected an untouched record to verify")
+	}
+
+	tampered := map[string]func(*storage.Share){
+		"note_id":      func(s *storage.Share) { s.NoteID = "note_2" },
+		"owner_id":     func(s *storage.Share) { s.OwnerID = "user_2" },
+		"expires_at":   func(s *storage.Share) { s.ExpiresAt = s.ExpiresAt.Add(time.Hour) },
+		"max_views":    func(s *storage.Share) { s.MaxViews = 0 },
+		"require_auth": func(s *storage.Share) { s.RequireAuth = false },
+	}
+	for field, change := range tampered {
+		sh := base
+		change(&sh)
+		if svc.VerifyRecordHMAC(sh) {
+			t.Errorf("changing %s must invalidate the record HMAC", field)
+		}
+	}
+
+	// Fields that change during normal use must not break verification.
+	used := base
+	used.ViewCount, used.Revoked = 1, true
+	if !svc.VerifyRecordHMAC(used) {
+		t.Fatal("view_count and revoked must not be part of the HMAC")
+	}
 }
